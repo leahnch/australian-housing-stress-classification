@@ -1,0 +1,21 @@
+"rank","encoded_name","original_column","level_code","level_meaning","importance","frequency","percentage","total_levels"
+1,"QC12C03.1","QC12C03","1","1",0.657213214513372,3422,21.27,2
+2,"Q28_03.2","Q28_03","2","2",0.654124234711478,7931,49.3,3
+3,"QC12C01.1","QC12C01","1","1",0.646547151514652,12554,78.03,2
+4,"Q28_02.2","Q28_02","2","2",0.640093199330187,5283,32.84,3
+5,"Q60A.2","Q60A","2","2",0.607193522260355,2416,15.02,4
+6,"Q24C01.0","Q24C01","0","0",0.590546937479036,6388,39.71,3
+7,"Q60A.Not.applicable","Q60A.Not","applicable","Column not found",0.582944062610788,NA,NA,NA
+8,"QC9","QC9","N/A (numeric)","Continuous variable",0.582794546854165,15952,99.15,19
+9,"Q32_03.2","Q32_03","2","2",0.577952180885155,7435,46.21,4
+10,"Q26.2","Q26","2","2",0.577008872877381,7362,45.76,6
+11,"Q3C03.0","Q3C03","0","0",0.576233387017617,11190,69.55,3
+12,"Q24C03.0","Q24C03","0","0",0.574847701671886,5669,35.24,3
+13,"Q63.3","Q63","3","3",0.567820935720754,4374,27.19,5
+14,"Q1E.3","Q1E","3","3",0.567153647414237,12775,79.41,3
+15,"Q1C.Not.applicable","Q1C.Not","applicable","Column not found",0.567153647414237,NA,NA,NA
+16,"Q25TXT.2","Q25TXT","2","2",0.567153647414237,3313,20.59,2
+17,"Q2.Not.applicable","Q2.Not","applicable","Column not found",0.567095283926435,NA,NA,NA
+18,"Q3C01.Not.applicable","Q3C01.Not","applicable","Column not found",0.567095283926435,NA,NA,NA
+19,"Q3C02.Not.applicable","Q3C02.Not","applicable","Column not found",0.567095283926435,NA,NA,NA
+20,"Q3C03.Not.applicable","Q3C03.Not","applicable","Column not found",0.567095283926435,NA,NA,NA

@@ -1,0 +1,21 @@
+# R
+.Rhistory
+.RData
+.RDataTmp*
+.Rproj.user/
+*.Rproj
+
+# knitr/rmarkdown caches (regenerate on knit, not needed in repo)
+*_cache/
+*_files/
+!docs/index.html
+
+# raw/restricted data - never commit, see data/README.md
+data/raw/
+*.csv.gz
+3_HousingConditions*
+1_Data_Dictionary*
+
+# OS
+.DS_Store
+Thumbs.db

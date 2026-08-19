@@ -1,0 +1,205 @@
+TOP 20 MOST IMPORTANT FEATURES - DETAILED REPORT
+Generated: 2025-10-29 15:49:22 
+═══════════════════════════════════════════════════════════════════
+
+Rank #1
+─────────────────────────────────────────
+Encoded name:      QC12C03.1 
+Original column:   QC12C03 
+Level code:        1 
+Level meaning:     1 
+Importance score:  0.6572 
+Frequency:        3422 (21.27% of data)
+Total levels:      2 
+
+Rank #2
+─────────────────────────────────────────
+Encoded name:      Q28_03.2 
+Original column:   Q28_03 
+Level code:        2 
+Level meaning:     2 
+Importance score:  0.6541 
+Frequency:        7931 (49.3% of data)
+Total levels:      3 
+
+Rank #3
+─────────────────────────────────────────
+Encoded name:      QC12C01.1 
+Original column:   QC12C01 
+Level code:        1 
+Level meaning:     1 
+Importance score:  0.6465 
+Frequency:        12554 (78.03% of data)
+Total levels:      2 
+
+Rank #4
+─────────────────────────────────────────
+Encoded name:      Q28_02.2 
+Original column:   Q28_02 
+Level code:        2 
+Level meaning:     2 
+Importance score:  0.6401 
+Frequency:        5283 (32.84% of data)
+Total levels:      3 
+
+Rank #5
+─────────────────────────────────────────
+Encoded name:      Q60A.2 
+Original column:   Q60A 
+Level code:        2 
+Level meaning:     2 
+Importance score:  0.6072 
+Frequency:        2416 (15.02% of data)
+Total levels:      4 
+
+Rank #6
+─────────────────────────────────────────
+Encoded name:      Q24C01.0 
+Original column:   Q24C01 
+Level code:        0 
+Level meaning:     0 
+Importance score:  0.5905 
+Frequency:        6388 (39.71% of data)
+Total levels:      3 
+
+Rank #7
+─────────────────────────────────────────
+Encoded name:      Q60A.Not.applicable 
+Original column:   Q60A.Not 
+Level code:        applicable 
+Level meaning:     Column not found 
+Importance score:  0.5829 
+Frequency:        NA (NA% of data)
+Total levels:      NA 
+
+Rank #8
+─────────────────────────────────────────
+Encoded name:      QC9 
+Original column:   QC9 
+Level code:        N/A (numeric) 
+Level meaning:     Continuous variable 
+Importance score:  0.5828 
+Frequency:        15952 (99.15% of data)
+Total levels:      19 
+
+Rank #9
+─────────────────────────────────────────
+Encoded name:      Q32_03.2 
+Original column:   Q32_03 
+Level code:        2 
+Level meaning:     2 
+Importance score:  0.578 
+Frequency:        7435 (46.21% of data)
+Total levels:      4 
+
+Rank #10
+─────────────────────────────────────────
+Encoded name:      Q26.2 
+Original column:   Q26 
+Level code:        2 
+Level meaning:     2 
+Importance score:  0.577 
+Frequency:        7362 (45.76% of data)
+Total levels:      6 
+
+Rank #11
+─────────────────────────────────────────
+Encoded name:      Q3C03.0 
+Original column:   Q3C03 
+Level code:        0 
+Level meaning:     0 
+Importance score:  0.5762 
+Frequency:        11190 (69.55% of data)
+Total levels:      3 
+
+Rank #12
+─────────────────────────────────────────
+Encoded name:      Q24C03.0 
+Original column:   Q24C03 
+Level code:        0 
+Level meaning:     0 
+Importance score:  0.5748 
+Frequency:        5669 (35.24% of data)
+Total levels:      3 
+
+Rank #13
+─────────────────────────────────────────
+Encoded name:      Q63.3 
+Original column:   Q63 
+Level code:        3 
+Level meaning:     3 
+Importance score:  0.5678 
+Frequency:        4374 (27.19% of data)
+Total levels:      5 
+
+Rank #14
+─────────────────────────────────────────
+Encoded name:      Q1E.3 
+Original column:   Q1E 
+Level code:        3 
+Level meaning:     3 
+Importance score:  0.5672 
+Frequency:        12775 (79.41% of data)
+Total levels:      3 
+
+Rank #15
+─────────────────────────────────────────
+Encoded name:      Q1C.Not.applicable 
+Original column:   Q1C.Not 
+Level code:        applicable 
+Level meaning:     Column not found 
+Importance score:  0.5672 
+Frequency:        NA (NA% of data)
+Total levels:      NA 
+
+Rank #16
+─────────────────────────────────────────
+Encoded name:      Q25TXT.2 
+Original column:   Q25TXT 
+Level code:        2 
+Level meaning:     2 
+Importance score:  0.5672 
+Frequency:        3313 (20.59% of data)
+Total levels:      2 
+
+Rank #17
+─────────────────────────────────────────
+Encoded name:      Q2.Not.applicable 
+Original column:   Q2.Not 
+Level code:        applicable 
+Level meaning:     Column not found 
+Importance score:  0.5671 
+Frequency:        NA (NA% of data)
+Total levels:      NA 
+
+Rank #18
+─────────────────────────────────────────
+Encoded name:      Q3C01.Not.applicable 
+Original column:   Q3C01.Not 
+Level code:        applicable 
+Level meaning:     Column not found 
+Importance score:  0.5671 
+Frequency:        NA (NA% of data)
+Total levels:      NA 
+
+Rank #19
+─────────────────────────────────────────
+Encoded name:      Q3C02.Not.applicable 
+Original column:   Q3C02.Not 
+Level code:        applicable 
+Level meaning:     Column not found 
+Importance score:  0.5671 
+Frequency:        NA (NA% of data)
+Total levels:      NA 
+
+Rank #20
+─────────────────────────────────────────
+Encoded name:      Q3C03.Not.applicable 
+Original column:   Q3C03.Not 
+Level code:        applicable 
+Level meaning:     Column not found 
+Importance score:  0.5671 
+Frequency:        NA (NA% of data)
+Total levels:      NA 
+
+

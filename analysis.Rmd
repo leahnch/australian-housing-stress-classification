@@ -1,0 +1,2637 @@
+---
+title: "Housing Stress Binary Classification Models"
+output: 
+  html_document:
+    code_folding: hide
+    css: styles.css
+date: "2025-09-17"
+---
+
+```{r}
+# set display options
+knitr::opts_chunk$set(
+  results = "hold",
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  cache = TRUE,
+  fig.align = "center"
+)
+```
+
+## Problem definition
+
+Australia experiences some of the **least affordable housing among advanced economies**, reporting household loan repayments approximately double the share seen in the United States and the United Kingdom in 2022 (State of the Housing System 2024, n.d.). This follows near top-of-range housing price and rent growth compared to similar economies in 2024 (State of the Housing System, 2025). High housing costs are a significant source of stress, impacting wellbeing, reducing income for essential non-housing expenditure, and correlating with deteriorated mental health (Australian Institute of Health and Welfare, 2025; Botha, 2024).
+
+Housing affordability generally refers to the **relationship between housing costs (e.g., mortgage payments or rents) and household income** (Botha, 2024). **Housing stress** - a commonly used housing affordability measure - measures if costs exceeding a certain share of income, with the 30%-of-gross-household-income threshold being used most often (*State of the Housing System 2024*, n.d.).
+
+Existing research shows that **housing affordability** outcomes vary significantly across cohorts and regions. Housing cost burdens are often more acute for vulnerable households, such as single parents with dependants, compared to couples. Similarly, renters with a disability have a higher likelihood of experiencing unaffordability (*State of the Housing System 2024*, n.d.). Research also shows how housing affordability measured through the 30% ‘housing stress’ calculation remain insensitive to factors such as household size, composition and formation; tenure, quality, and neighborhood characteristics; as well as household savings, wealth, equity, and preferences (Crowe & Rowley, 2024). However, no robust measure currently integrates these broader dimensions of living conditions into assessments of housing affordability.
+
+Despite its criticality for policy, the income-cost ratio is limited, being insensitive to living condition factors as well as constrained by the difficulty in obtaining sensitive income and rent data. This study therefore asks: **Can households be reliably classified as experiencing housing stress based on their socioeconomic characteristics and housing conditions?**. It seeks to investigate whether a more comprehensive approach with high interpretability can serve as a reliable proxy for identifying housing stress beyond the constraints of the income-cost ratio.
+
+Such a robust proxy model ideally overcomes the limitations of current financial metrics by allowing government services to more accurately and efficiently **target assistance** like housing support and mental health resources to truly vulnerable cohorts. By utilizing readily available data sources (e.g., the bi-annual AHCD), this approach enables faster, continuous assessments of market shifts and stress prevalence across regions, addressing the lag and sensitivity of financial data collection. This capability ensures policy responses are more holistic and proactive across both **housing planning and health service provision**.
+
+## Data description
+
+To answer the aforementioned question, we utilize **The 2022 Australian Housing Conditions Dataset** (AHCD 2022), a major data infrastructure project gathering data on housing conditions, managed by the Australian Data Archive (ADA).
+
+The AHCD 2022 collected data via survey between August and October 2022 from 22,550 households (private rental, social rental, and homeowner) across Australia. The sample was quota-controlled by state and tenure, with rental households oversampled. The dataset comprises 158 variables (3 numerical, 155 categorical), covering housing profile, conditions, affordability, health, wellbeing, and household demographics/finances.
+
+The **binary output variable, `housing_stress`, is estimated** using the 30% convention - where income is approximated using the mean income for each income bracket within the AHCD.
+
+Expected challenges include high dimensionality (158 features), which will be addressed using dimensionality reduction and/or features selection techniques, and the prevalence of missing values. Missingness likely arises from the survey's non-linear design, and possibily Missingness At Random (MAR) due to participants intentionally withheld information. Imputation techniques will be explored to manage this data challenge.
+
+## Data loading & feature engineering
+
+Loading the required packages and raw data from the source csv file. Dropping 4 columns containing survey control information that is irrelevant for the anlysis. Engineering mean annual income variable and calculating `housing_stress` variable with 2 labels ("Stress"=1, "No_stress"=0). Also removing the columns that are used to calculate housing stress and rows where `housing_stress` is empty.
+
+```{r}
+# --- Loading packages and data 
+
+# import required libraries
+library(readr)
+library(tidyr)
+library(dplyr)
+library(ggplot2)
+library(plotly)
+library(corrplot)
+library(factoextra)
+library(patchwork)
+library(mice)
+library(miceadds)
+library(future)
+library(naniar)
+library(caret)
+library(recipes)
+library(themis)
+library(kernlab)
+library(FactoMineR) 
+library(factoextra)
+library(e1071)
+library(visdat)
+library(scales)
+
+# loading the raw dataset
+housing <- read_csv("3_HousingConditions_2022_CSV_100133_RESTRICTED.csv", show_col_types = FALSE)
+cat("Dimension BEFORE feature engineering: ", nrow(housing), " rows x ", ncol(housing), " columns.", "\n")
+
+# --- Feature engineering 
+
+# dropping "CaseId", "METHOD. INTERVIEW METHODOLOGY", "QS1. Happy to proceed with survey?", and "Q1D. Could you confirm if you are 18 years or over?"  columns
+housing <- housing %>%  select(-c(CaseId, METHOD, QS1, Q1D))
+
+# remove rows which have no rent mentioned
+housing <- housing %>%
+  filter(!(Q25 %in% c(9999998, 9999999)))
+
+# converting rent per week to per year
+housing$rent_per_year <- housing$Q25_WEEK * 52
+
+# adding means of salary ranges to the table - to convert categorical variable into numerical
+income_means <- c(
+  "1" = 15500,    
+  "2" = 45000,    
+  "3" = 74500,    
+  "4" = 107500,   
+  "5" = 137500,   
+  "6" = 162500,   
+  "7" = 187500,   
+  "8" = 210000,   
+  "9" = 212500,   
+  "10" = 237500,  
+  "11" = 262500,  
+  "12" = 287500,  
+  "13" = 325000   
+)
+
+housing <- housing %>%
+  mutate(QC11 = as.numeric(income_means[as.character(QC11)]))
+
+# removing rows where income is not listed
+housing <- housing %>%
+  filter(!is.na(QC11))
+
+# creating housing stress column
+housing <- housing %>%
+  mutate(housing_stress = ifelse(rent_per_year >= 0.3 * QC11, 1, 0))
+
+# keep only mortgage holders (1) and renters (3) - remove rows with missing housing_stress - our target variable
+housing <- housing %>%
+  filter(Q1E %in% c(1, 3),        
+  !is.na(housing_stress)) 
+
+# factorize and reorder the labels so that "Stress" is recognized as the positive class during modelling
+housing$housing_stress <- factor(
+  housing$housing_stress,
+  levels = c(1, 0),
+  labels = c("Stress", "No_stress")
+)
+
+# dropping annual income, rent_per_year, rent per week
+housing <- housing %>% select(-QC11, -QC11_r, -Q25, -Q25_WEEK, -Q25TXT, -Q25UNITS, -rent_per_year)
+
+# printing the dimension again 
+cat("Dimension AFTER feature engineering: ", nrow(housing), " rows x ", ncol(housing), " columns.", "\n")
+
+# display class distribution
+counts <- table(housing$housing_stress)
+props  <- prop.table(counts) * 100
+
+distr <- data.frame(
+  class = names(counts),
+  count = as.vector(counts),
+  pct   = paste0(round(as.vector(props), 2), "%")
+)
+distr
+```
+
+## Data cleaning
+
+**Data type conversion**
+
+All columns - except the engineered output variables - are in the original answer-encoded numeric form. We will convert them to their correct semantic meaning using our understanding of the dataset. Additionally, there are 4 categorical columns with only 1 value - due to the complete lack of variance, we can procede with removing these 4 variables.
+
+```{r}
+# --- Type conversion 
+
+# checking current structure of the data
+type_summary <- table(sapply(housing, class))
+cat("Original data types of attributes: ", paste(names(type_summary), type_summary, collapse = ", "), "\n")
+
+# group variable names by data types based on actual data 
+num_vars <- c("Q58", "Q59", "Q8", "QC8_ASK", "QC9", "QC10")
+cat_vars <- setdiff(names(housing), c(num_vars))
+
+# convert categorical columns (except the target, which has already been converted with a fixed order of levels) to factor so the models recognize them as categories, not continuous values
+for(col in cat_vars) {
+  if(col != "housing_stress") {
+    housing[[col]] <- as.factor(housing[[col]])
+  }
+}
+
+# print out summary statistics
+converted_type_summary <- table(sapply(housing, class))
+cat("Post-conversion data types of attributes: ", paste(names(converted_type_summary), converted_type_summary, collapse = ", "), "\n")
+
+# --- Zero-variance screening
+
+# compute unique counts and sort
+unique_count_summary <- housing %>%
+  summarise(across(everything(), ~ n_distinct(.))) %>%  
+  pivot_longer(
+    cols = everything(),
+    names_to = "column",
+    values_to = "unique_count"
+  ) %>%
+  arrange(unique_count)  
+
+# extract zero variance cols
+zero_var_cols <- unique_count_summary %>%
+  filter(unique_count == 1) %>%
+  pull(column)
+
+# print a summary 
+cat("Zero-variance columns: ", length(zero_var_cols), " columns - ", paste(zero_var_cols, collapse = ", "), "\n")
+
+# dropping the zero-variance cols
+housing <- housing %>% select(-all_of(zero_var_cols))
+
+# printing the dimension again 
+cat("Dimension AFTER removing zero-variance columns: ", nrow(housing), " rows x ", ncol(housing), " columns.", "\n")
+```
+
+**Handling missing-by-design values**
+
+```{r, include = FALSE}
+# visualize missing pattern BEFORE missing values handling
+missing_viz <- vis_dat(housing, warn_large_data = FALSE) +
+  theme(axis.text.x = element_blank()) +
+  labs(title = "Before Missing-by-design Handling")
+```
+
+Let's first investigating missingness by printing out a table summarizing missing percentage by column, sorted from highest to lowest
+
+```{r}
+# check for NAs in each column
+missing_count <- colSums(is.na(housing))  # count NAs in each column
+missing_percent <- (missing_count / nrow(housing) ) * 100  # calculate missing percentage 
+
+# print a summary table 
+missing_summary <- data.frame(
+  data_type = sapply(housing, class),
+  missing_count = missing_count,
+  missing_pct = round(missing_percent,1)
+) |> 
+  filter(missing_pct>0) |> 
+  arrange(desc(missing_pct))
+
+cat("Number of columns with missing values: ",nrow(missing_summary), "\n")
+head(missing_summary,3)
+```
+
+We have 54 columns with missing values, 15 of them have at least 50% data missing. 2 variables with highest missing percentage, named "...\_OTH", are free-text specification columns complementing the "Other" option, we shall remove those columns.
+
+As identified at the beginning, through the data owner's documentation, we ascertained that measures have been taken to ensure completeness, and any missing values we see are due to branching logic. This occurs when certain respondents are deliberately routed past certain questions based on their demographic features or earlier survey responses. Therefore, we shall **encode the missing values in categorical variables using a new label "Not applicable"**.
+
+For **numerical variables**, the solution is not so straightforward as the data type should still be kept as integer to preserve its meaning, however, using sentinel value encoding would lead to a skewed distribution and distort distance calculations. The missing percentage for 4 numeric columns are: Q58 (79.4%), Q59 (79.4%), QC10 (44.6%), QC8_ASK (17.5%). Both 2 columns "Q58. How much of your mortgage do you have left to pay off?" and "Q59. How much is your property worth in today’s market?" - target only mortage payers and thus are 80% empty. However, most R packages can't handle NA inputs and will implicitly or explicitly require row omission. Therefore, for consistency, we will **delete** these 2 columns to preserve representativeness. QC8_ASK and QC9 both contain the exact same information (checked below) so we can safely **drop** QC8_ASK. And finally, people with no children can skip "QC10. How many children under the age of 18 years usually live at your place?" so we can also confidently **impute the NAs in this column with 0**.
+
+```{r}
+# remove "Other" specification columns - where most of the data is missing, having them under the "Other" category in the main question would suffice for the large-scale analysis 
+housing <- housing[, !grepl("_OTH", names(housing))]
+
+# printing the dimension again 
+cat("Dimension AFTER removing \"_OTHER\" columns: ", nrow(housing), " rows x ", ncol(housing), " columns.", "\n")
+
+# update categorical column list after column removals
+cat_vars <- setdiff(names(housing), c(num_vars))
+
+# replace NA in categorical columns with "Not applicable" to reflect missingness due to survey branching logic 
+housing[cat_vars] <- lapply(housing[cat_vars], function(x) {
+  if (any(is.na(x))) {  # only modify if the column contains NA values
+    x <- as.character(x)   # convert factor to character 
+    x[is.na(x)] <- "Not applicable"  # replace NA with "Not applicable"
+    x <- factor(x, levels = c(setdiff(unique(x), "Not applicable"), "Not applicable")) # convert back to factor, with new level added
+  }
+  return(x) 
+})
+
+# convert back to a data frame as lapply turns the df into a list 
+housing <- as.data.frame(housing)
+
+# calculating similarity between "QC8_ASK. Including yourself, how many people age 18 years or over live in your home?" and "QC9. Including yourself, how many people age 18 years or over live at your place?" 
+similarity <- mean(housing$QC8_ASK == housing$QC9, na.rm = TRUE)
+cat("Similarity percentage between QC8_ASK and QC9:", round(similarity * 100, 2), "%", "\n")
+
+# drop the QC8_ASK, "Q58. How much of your mortgage do you have left to pay off?", "Q59. How much is your property worth in today’s market?" columns
+housing <- housing %>% 
+  select(-c(QC8_ASK, Q58,Q59))
+
+# printing the dimension again 
+cat("Dimension AFTER removing QC8_ASK, QC58, QC59 columns: ", nrow(housing), " rows x ", ncol(housing), " columns.", "\n")
+
+# replace NA in column QC10 with 0
+housing <- housing %>%
+  mutate(QC10 = ifelse(is.na(QC10), 0, QC10))
+```
+
+Now let's check the global missingness pattern again:
+
+```{r, fig.height=4, out.width='100%'}
+# visualize missing pattern POST handling
+missing_viz_updated <- vis_dat(housing, warn_large_data = FALSE) +
+  theme(axis.text.x = element_blank()) +
+  labs(title = "After Missing-by-design Handling")
+
+missing_viz + missing_viz_updated
+```
+
+**Handling outliers and user-entered missing values**
+
+Let's briefly check if there are outliers for numerical variables. We notice the presence of extreme values near 100 - these are actually not valid numeric responses but user-entered missing values - "Don't know" (code 97) and "Prefer not to say" (code 98). Other than that, the numerical attributes seem within acceptable range, with minimum being 0 - though all of them are naturally right-skewed.
+
+```{r,fig.height=4,out.width='100%'}
+# update numerical and categorical variable lists
+num_vars <- c("Q8", "QC9", "QC10")
+cat_vars <- setdiff(names(housing), c(num_vars, "housing_stress"))
+
+# define labels
+col_labels <- c( 
+  "Q8"   = "Q8. How many bedrooms are there?",
+  "QC9"  = "QC9. How many adults (18+) live at your place?",
+  "QC10" = "QC10. How many children (<18) live at your place?"
+)
+
+# reshape data to long format for plotting
+housing_long <- housing %>%
+  select(all_of(num_vars)) %>%
+  pivot_longer(cols = everything(), names_to = "variable", values_to = "value")
+
+# create boxplot
+ggplot(housing_long, aes(x = variable, y = value, fill = variable)) +
+  geom_boxplot(
+    outlier.colour = "red3",
+    outlier.shape = 16,
+    outlier.size = 2,
+    na.rm = TRUE
+  ) +
+  coord_flip(clip = "off") + 
+  scale_x_discrete(labels = col_labels) +
+  theme_minimal() +
+  labs(
+    title = "Numerical variables distribution",
+    x = "",
+    y = "Value"
+  ) +
+  theme(
+    axis.text.y = element_text(size = 9),
+    legend.position = "none"
+  )
+```
+
+Because the goal of this analysis is to build an interpretable model for housing stress prediction, the "Don't know" (code 97) and "Prefer not to say" (code 98) answers don't provide us with any information - it then makes sense to replace them with `NA` and find a way to impute these values from other observed variable. Likewise, there are attributes that are encoded C97, C98 for multiple-selection questions that can also be removed due to the lack of additional insight - those with "C97" and "C98" in the name.
+
+After the removal of user-entered missing values, let's run a **missing value summary** again. This time we have 39 columns with missing values, the highest missing percentage is 14.4% in column "Q60A. Do you think you will ever buy a property in Australia?".
+
+```{r}
+# --- Replacing 98, 98 with NA and dropping 97, 98 columns
+
+# replace invalid code: [97] "Don't know", [98] "Prefer not to say" across all numeric and categorical variables 
+housing <- housing %>%
+  mutate(across(everything(), ~replace(., . %in% c(97, 98), NA))) %>%
+  mutate(across(where(is.factor),droplevels))
+
+# dropping the _C97, _C98 columns
+housing <- housing[, !grepl("C97|C98", names(housing))]
+
+# printing the dimension again 
+cat("Dimension AFTER removing \"_C97\", \"_C98\" columns: ", nrow(housing), " rows x ", ncol(housing), " columns.", "\n")
+
+# --- Missing value summary after replacing user-entered missingness
+
+# check for NAs in each column again
+missing_count_nullified <- colSums(is.na(housing))  # count NAs in each column
+missing_percent_nullified <- (missing_count_nullified / nrow(housing) ) * 100  # calculate missing percentage 
+
+# print a summary table 
+missing_summary_nullified <- data.frame(
+  col = names(missing_count_nullified),
+  data_type = sapply(housing, class),
+  count = missing_count_nullified,
+  missing_pct = round(missing_percent_nullified,1)
+)
+
+missing_summary_nullified <- missing_summary_nullified |> 
+  filter(missing_pct>0) |> 
+  arrange(desc(missing_pct))
+
+cols_with_missingval <- missing_summary_nullified$col
+
+cat("Number of columns with missing values: ", nrow(missing_summary_nullified), "\n")
+head(missing_summary_nullified,3)
+```
+
+Below we checked for Missing Completely At Random (MCAR) using Little's MCAR test on numerical columns with missing values. With p-value = 2.191237e-05, we can **reject the null hypothesis that numerical data is missing completely at random**.
+
+```{r}
+# get the names of numerical columns with missing values  
+num_cols_with_missing <- intersect(num_vars, cols_with_missingval)
+
+# run MCAR test
+mcar_result <- mcar_test(housing[, num_cols_with_missing])
+print(as.data.frame(mcar_result))
+```
+
+The next step is to test if there is **evidence for Missing At Random (MAR)** - via a diagnostic function that loops through all pairs of variables in the dataset (except the target) and conduct chi-squared test for categorical variables, t-test for numerical variables and return result:
+
+```{r}
+# --- defining the MAR testing function 
+test_mar <- function(data, cols) {
+  
+  mar_results <- list()
+  
+  for (col in cols) {
+    
+    # create missingness indicator: 1 if missing, 0 if observed
+    missing_indicator <- as.integer(is.na(data[[col]]))
+    
+    results <- lapply(setdiff(names(data), col), function(var) {
+      x <- data[[var]]
+      if (is.factor(x) || is.character(x)) {
+        # chi-squared test for categorical variables 
+        tbl <- table(x, missing_indicator)
+        test <- suppressWarnings(tryCatch(chisq.test(tbl), error = function(e) NULL))
+        p_value <- ifelse(!is.null(test), test$p.value, NA)
+        data.frame(missing_var = col, var = var, p_value = p_value)
+      } else {
+        # t-test for numeric variables 
+        test <- suppressWarnings(tryCatch(t.test(x ~ missing_indicator), error = function(e) NULL))
+        p_value <- ifelse(!is.null(test), test$p.value, NA)
+        data.frame(missing_var = col, var = var, p_value = p_value)
+      }
+    })
+    
+    mar_results[[col]] <- bind_rows(results)
+  }
+  
+  mar_results_df <- bind_rows(mar_results) %>%
+    arrange(missing_var, p_value)
+  
+  return(mar_results_df)
+}
+
+# --- running the test 
+
+# exclude the target column (housing_stress) from the dataset to avoid data leakage
+housing_no_target <- housing %>% select(-housing_stress)
+
+# running mar test
+mar_results <- test_mar(housing_no_target, cols_with_missingval)
+
+# create summary table with number of statistically significant (p<0.05) missingness-dependent variables and their names - for each missing variable
+mar_summary <- mar_results %>%
+  filter(!is.na(p_value)) %>%  # remove failed tests
+  group_by(missing_var) %>%
+  summarize(
+    n_dependent_vars = sum(p_value < 0.05), # count vars with p < 0.05
+    dependent_vars = paste(var[p_value < 0.05], collapse = ", ")  # join names
+  ) %>%
+  ungroup() %>%
+  mutate(
+    dependent_vars = ifelse(nchar(dependent_vars) > 40, # truncate long lists
+                             paste0(substr(dependent_vars, 1, 40), "..."),
+                             dependent_vars)
+  ) %>%
+  arrange(desc(n_dependent_vars))  # sort by highest number of dependent vars first
+
+as.data.frame(head(mar_summary,3))
+```
+
+With multiple MAR patterns confirmed for all 39 columns with missing values and other variables in the dataset, we can use MICE - a versatile package from R that is suitable for datasets where multiple MAR relationships are found and different variable types (continuous, categorical) need to be handled flexibly like ours - to **build an imputation model on training set data**. To ensure complete imputation, an embedded error handling mechanism will impute any remaining values after MICE with mode / median value. The imputation process is **modularized into a function** for easy replication inside the nested folds.
+
+```{r}
+impute_train_test <- function(train_x, test_x, m = 1, maxit = 3, seed = 5003) {
+  
+  set.seed(seed)
+  
+  # use quickpred for automatic predictor selection: selecting variables correlated with at least mincor=0.15 and having a proportion of usable cases above 0.3 (minpuc) - this speeds up imputation by only using relevant predictors and control imputation model complexity and overfitting risk for a high-dimension dataset such as ours  
+  pred_matrix <- quickpred(train_x, mincor = 0.15, minpuc = 0.3)
+  
+  # imputation methods: 
+  ## using the default method from mice for numerical variabl: pmm - Predictive Mean Matching - a non parametric method suitable for skewed data, moderate missingness and large sample
+  ## using cart for categorical variables: cart - Classification and Regression Trees - a non parametric ensemble method that works well with complex, nonlinear relationships and interactions, while also guarantees efficient runtime for large dataset
+  methodx <- mice::make.method(train_x) 
+  methodx[sapply(train_x, is.factor)] <- "cart"
+  
+  # train the mice models
+  mice_train <- mice(
+    data = train_x,
+    m = 1,       
+    maxit = 3,  
+    predictorMatrix = pred_matrix,
+    method = methodx,
+    seed = 5003,
+    printFlag = TRUE
+  )
+  
+  # extract 1 imputed version
+  train_imputed <- mice::complete(mice_train, action = 1)
+  
+  # perform imputation on test set and extract 
+  test_imputed <- mice(
+    data = test_x,
+    m = 1,
+    maxit = 3,
+    predictorMatrix = mice_train$predictorMatrix,
+    method = mice_train$method,
+    seed = seed,
+    printFlag = FALSE
+  ) |> mice::complete(1)
+
+  # separate imputations for variables mice can't impute previously: fill remaining NAs with simple conditional mean/mode
+  impute_simple <- function(data, var_name, reference_data) {
+    if (sum(is.na(data[[var_name]])) == 0) return(data)
+    
+    if (is.factor(data[[var_name]])) {
+      # mode imputation for categorical variable 
+      mode_val <- names(sort(table(reference_data[[var_name]]), decreasing = TRUE))[1]
+      data[[var_name]][is.na(data[[var_name]])] <- mode_val
+    } else {
+      # median imputation for categorical variable 
+      median_val <- median(reference_data[[var_name]], na.rm = TRUE)
+      data[[var_name]][is.na(data[[var_name]])] <- median_val
+    }
+    return(data)
+  }
+  
+  # fill remaining NAs
+  prob_vars_train <- names(train_imputed)[colSums(is.na(train_imputed)) > 0]
+  prob_vars_test <- names(test_imputed)[colSums(is.na(test_imputed)) > 0]
+  
+  if (length(prob_vars_train) > 0) {
+    cat("Filling", length(prob_vars_train), "remaining NAs in train with mode/median\n")
+    for (var in prob_vars_train) {
+      train_imputed <- impute_simple(train_imputed, var, train_x)
+    }
+  }
+  
+  if (length(prob_vars_test) > 0) {
+    cat("Filling", length(prob_vars_test), "remaining NAs in test with mode/median\n")
+    for (var in prob_vars_test) {
+      test_imputed <- impute_simple(test_imputed, var, train_x)  # use train distribution
+    }
+  }
+  
+  cat("Final imputation result: Train NAs=", sum(is.na(train_imputed)), "| Test NAs=", sum(is.na(test_imputed)), "\n")
+
+  list(train = train_imputed, test = test_imputed)
+}
+```
+
+------------------------------------------------------------------------
+
+## Exploratory Data Analysis (EDA)
+
+To focus on the target group of the research questions, we are only interested in renters and mortgage owners, thus the following graphs only visualise those specific groups.
+
+```{r, fig.height=4, out.width='100%'}
+# Define state labels
+state_labels <- c("1" = "NSW", "2" = "VIC", "3" = "QLD", "4" = "SA", 
+                  "5" = "WA", "6" = "TAS", "7" = "ACT", "8" = "NT")
+
+# Filter for renters + mortgage holders only
+p1 <- housing %>%
+  filter(Q1E %in% c(1, 3),        # Keep only mortgage holders (1) and renters (3)
+         !is.na(housing_stress)) %>% 
+  mutate(State = state_labels[as.character(Q1A)]) %>%
+  ggplot(aes(x = State, fill = factor(housing_stress))) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = c("0" = "darkcyan", "1" = "darkorange"), 
+                    labels = c("No Stress", "Housing Stress")) +
+  labs(title = "Housing Stress by State/Territory", 
+       x = "State/Territory", 
+       y = "Proportion", 
+       fill = "Housing Stress") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Define labels for QC8
+household_labels <- c(
+  "1" = "Couple, no children",
+  "2" = "Couple with children",
+  "3" = "One parent family",
+  "4" = "Other family household",
+  "5" = "Group/shared",
+  "6" = "Other household"
+)
+
+p2 <- ggplot(housing %>% 
+         filter(Q1E %in% c(1, 3),    # Renters + mortgage holders only
+                QC8 != 98,           # Exclude "Prefer not to say"
+                !is.na(housing_stress)),
+       aes(x = factor(QC8, labels = household_labels), 
+           fill = factor(housing_stress))) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Household Type",
+       y = "Proportion of Households",
+       fill = "Housing Stress (0=No, 1=Yes)",
+       title = "Housing Stress by Household Type") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+p3 <- ggplot(housing %>% 
+         filter(Q1E %in% c(1, 3),     # Renters + mortgage holders only
+                !(QC3 %in% c(95, 98)), # Exclude "Other" + "Prefer not to say"
+                !is.na(housing_stress)),
+       aes(x = factor(QC3), fill = factor(housing_stress))) +
+  geom_bar(position = "fill") +
+  coord_flip() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Country of Birth (Code)",
+       y = "Proportion of Households",
+       fill = "Housing Stress (0=No, 1=Yes)",
+       title = "Housing Stress by Ethnicity") +
+  theme_minimal()
+
+library(patchwork)
+
+(p1 | p2 | p3) + plot_layout(widths = c(1, 1, 1))
+```
+
+The proportion of households in housing stress is broadly consistent across states, suggesting state/territory alone may not be a strong predictor, but could still add context when combined with household-level variables.
+
+Household type shows much clearer differences — one-parent families are visibly more likely to experience housing stress, while couples without children are much less affected.
+
+Ethnicity, measured here by country of birth, also shows some variation, with certain groups reporting higher levels of housing stress, possibly reflecting broader socioeconomic differences such as income levels,
+
+```{r, fig.height=4, out.width='100%'}
+# Define age group labels
+age_labels <- c(
+  "1" = "18 to 29 years",
+  "2" = "30 to 49 years",
+  "3" = "50 to 64 years",
+  "4" = "65 years or over"
+)
+
+# Filter for households in housing stress only
+p4 <- housing %>%
+  filter(housing_stress == 1, !is.na(QC2)) %>%
+  mutate(AgeGroup = age_labels[as.character(QC2)]) %>%
+  ggplot(aes(x = AgeGroup, fill = AgeGroup)) +
+  geom_bar() +
+  labs(
+    title = "Housing Stress by Age Group",
+    x = "Age Group",
+    y = "Number of Households in Stress"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "none"
+  )
+
+housing <- housing %>%
+  mutate(income_source = case_when(
+    QC12C01 == 1 ~ "Wages/Salary",
+    QC12C02 == 1 ~ "Own Business",
+    QC12C03 == 1 ~ "Government Pension/Allowance",
+    QC12C04 == 1 ~ "Super/Private Pension",
+    QC12C05 == 1 ~ "Other",
+    TRUE ~ NA_character_
+  ))
+
+p5 <- ggplot(housing %>% 
+         filter(Q1E %in% c(1,3), !is.na(income_source), !is.na(housing_stress)),
+       aes(x = income_source, fill = factor(housing_stress))) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Main Income Source",
+       y = "Proportion of Households",
+       fill = "Housing Stress",
+       title = "Housing Stress by Income Source") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+# Prepare data for both adults & children
+plot_data <- housing %>%
+  filter(!is.na(housing_stress)) %>%
+  select(QC9, QC10, housing_stress) %>%
+  pivot_longer(cols = c(QC9, QC10),
+               names_to = "Variable",
+               values_to = "Count") %>%
+  filter(Count != 98)  # remove "prefer not to say"
+
+# Proportion plots faceted by variable
+p6 <- ggplot(plot_data, aes(x = factor(Count), fill = factor(housing_stress))) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  facet_wrap(~ Variable, scales = "free_x",
+             labeller = as_labeller(c(QC9 = "Number of Adults (18+)",
+                                      QC10 = "Number of Children (<18)"))) +
+  labs(x = "Household Members",
+       y = "Proportion of Households",
+       fill = "Housing Stress (0 = No, 1 = Yes)",
+       title = "Housing Stress by Household Composition") +
+  theme_minimal()
+
+library(patchwork)
+
+(p4 | p5 | p6) + plot_layout(widths = c(1, 1, 1))
+```
+
+Younger age groups (18–29 and 30–49) have the highest number of households in housing stress, showing that the housing affordability crisis in Australia is disproportionately affecting younger and middle-aged working adults.
+
+The main source of income appears particularly influential — households that depend on government pensions or allowances show much higher levels of housing stress, whereas those supported by wages or salaries are less likely to struggle.
+
+Household composition tells a similar story — having more children is strongly linked with higher rates of stress, while smaller adult households are more likely to experience stress compared to larger shared households that can distribute housing costs more efficiently.
+
+```{r}
+missing_by_var <- housing %>%
+  summarise(across(everything(), ~ mean(is.na(.)) * 100)) %>%
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "Variable",
+                      values_to = "MissingPercent") %>%
+  arrange(desc(MissingPercent))
+
+# Take top 10
+top_missing <- head(missing_by_var, 10)
+
+# Plot
+p7 <- ggplot(top_missing,
+       aes(x = reorder(Variable, -MissingPercent),
+           y = MissingPercent)) +
+  geom_col(fill = "tomato") +
+  geom_text(aes(label = sprintf("%.1f%%", MissingPercent)),
+            vjust = -0.5, size = 3.5) +
+  labs(title = "Top 10 Variables with Highest Missingness",
+       x = "Variable",
+       y = "Missing (%)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+
+predictors <- housing %>%
+  select(Q1A, QC8, QC9, QC10, QC2, QC3, 
+         QC12C01, QC12C02, QC12C03, QC12C04, QC12C05)
+
+var_labels <- c(
+  Q1A = "State/Territory",
+  QC8 = "Household Type",
+  QC9 = "Number of Adults",
+  QC10 = "Number of Children",
+  QC2 = "Age Group",
+  QC3 = "Country of Birth",
+  QC12C01 = "Income Source: Wages/Salary",
+  QC12C02 = "Income Source: Own Business",
+  QC12C03 = "Income Source: Govt Pension/Allowance",
+  QC12C04 = "Income Source: Super/Private Pension",
+  QC12C05 = "Income Source: Other"
+)
+
+missing_by_var <- data.frame(
+  Variable = names(predictors),
+  MissingPercent = colMeans(is.na(predictors)) * 100
+)
+
+missing_by_var$Variable <- var_labels[missing_by_var$Variable]
+
+# Plot as bar chart
+p8 <- ggplot(missing_by_var, aes(x = reorder(Variable, -MissingPercent),
+                           y = MissingPercent)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = sprintf("%.1f%%", MissingPercent)),
+            vjust = -0.5, size = 3.5) +
+  labs(title = "Percentage of Missing Values by Predictor",
+       x = "Variable",
+       y = "Missing (%)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+library(patchwork)
+
+(p7 | p8) + plot_layout(widths = c(1, 1))
+
+```
+
+The variables with the highest levels of missing data are primarily “Other (specify)” fields (e.g., Q62_96_OTH, QC3_95_OTH) and follow-up questions asked only of specific subgroups (e.g., Q35B, Q62_01–Q62_05), where the high number of missing values is a result of survey design rather than respondent refusal.
+
+Most variables are complete, except for Number of Children, which has about 44% missing values—primarily because households such as ‘couples with no children’ or ‘single-person households’ were not asked this question; therefore, these missing cells were populated with 0 to reflect that fact.
+
+```{r tsne-visualization, message=FALSE, warning=FALSE}
+library(Rtsne)
+library(parallel)
+library(doParallel)
+
+set.seed(5003)
+
+cat("\n=== t-SNE Visualization ===\n")
+
+# Setup parallel processing
+n_cores <- detectCores() - 1
+cl <- makeCluster(n_cores)
+registerDoParallel(cl)
+
+# Prepare feature matrix
+X_raw <- housing %>% select(-housing_stress)
+cat(sprintf("Starting with: %d rows x %d columns\n", nrow(X_raw), ncol(X_raw)))
+
+# Convert to numeric
+X_numeric <- X_raw
+for (col in names(X_numeric)) {
+  if (is.character(X_numeric[[col]]) || is.factor(X_numeric[[col]])) {
+    X_numeric[[col]] <- as.numeric(as.factor(X_numeric[[col]]))
+  }
+}
+
+# Handle NAs (safety check)
+if (anyNA(X_numeric)) {
+  cat("Imputing missing values...\n")
+  for (col in names(X_numeric)) {
+    if (any(is.na(X_numeric[[col]]))) {
+      unique_vals <- unique(X_numeric[[col]][!is.na(X_numeric[[col]])])
+      if (length(unique_vals) > 10) {
+        X_numeric[[col]][is.na(X_numeric[[col]])] <- median(X_numeric[[col]], na.rm = TRUE)
+      } else {
+        mode_val <- as.numeric(names(sort(table(X_numeric[[col]]), decreasing = TRUE)[1]))
+        X_numeric[[col]][is.na(X_numeric[[col]])] <- mode_val
+      }
+    }
+  }
+  X_numeric[is.na(X_numeric)] <- 0
+}
+
+# Remove zero-variance and constant features
+feature_vars <- sapply(X_numeric, function(v) var(v, na.rm = TRUE))
+is_bad <- is.na(feature_vars) | feature_vars < 1e-10 | 
+          sapply(X_numeric, function(v) length(unique(v[!is.na(v)])) <= 1)
+
+if (any(is_bad)) {
+  cat(sprintf("Removed %d problematic features\n", sum(is_bad)))
+  X_numeric <- X_numeric[, !is_bad, drop = FALSE]
+}
+
+# Remove highly correlated features (simplified approach)
+if (ncol(X_numeric) <= 500) {
+  cor_matrix <- cor(X_numeric, use = "pairwise.complete.obs")
+  cor_matrix[is.na(cor_matrix)] <- 0
+  high_cor <- which(abs(cor_matrix) > 0.95 & upper.tri(cor_matrix), arr.ind = TRUE)
+  
+  if (nrow(high_cor) > 0) {
+    cols_to_remove <- unique(high_cor[, 2])
+    cat(sprintf("Removed %d correlated features\n", length(cols_to_remove)))
+    X_numeric <- X_numeric[, -cols_to_remove, drop = FALSE]
+  }
+}
+
+# Remove duplicates
+y <- housing$housing_stress
+keep <- !duplicated(X_numeric) & !is.na(y)
+X_clean <- X_numeric[keep, , drop = FALSE]
+y_clean <- droplevels(y[keep])
+
+# Standardization (parallel)
+col_stats <- foreach(col = names(X_clean), .combine = rbind, .packages = "stats") %dopar% {
+  c(mean = mean(X_clean[[col]], na.rm = TRUE), sd = sd(X_clean[[col]], na.rm = TRUE))
+}
+
+X_scaled <- as.matrix(X_clean)
+for (i in 1:ncol(X_scaled)) {
+  if (col_stats[i, 2] > 1e-10) {
+    X_scaled[, i] <- (X_scaled[, i] - col_stats[i, 1]) / col_stats[i, 2]
+  } else {
+    X_scaled[, i] <- 0
+  }
+}
+X_scaled[!is.finite(X_scaled)] <- 0
+
+# Sample if needed
+n <- nrow(X_scaled)
+if (n > 10000) {
+  cat(sprintf("Sampling from %d to 10000 rows\n", n))
+  set.seed(5003)
+  sample_idx <- sample(1:n, 10000)
+  X_scaled <- X_scaled[sample_idx, ]
+  y_clean <- y_clean[sample_idx]
+  n <- 10000
+}
+
+cat(sprintf("Final: %d rows x %d features\n", n, ncol(X_scaled)))
+
+# Run t-SNE
+perp <- max(5, min(30, floor((n - 1) / 3) - 1))
+cat(sprintf("Running t-SNE (perplexity=%d)...\n", perp))
+
+tsne_start <- Sys.time()
+tsne_out <- Rtsne(
+  X_scaled, dims = 2, perplexity = perp, verbose = FALSE,
+  max_iter = 1000, check_duplicates = FALSE,
+  pca = TRUE, theta = 0.5, num_threads = n_cores
+)
+tsne_time <- difftime(Sys.time(), tsne_start, units = "mins")
+
+stopCluster(cl)
+
+# Create visualization
+tsne_df <- data.frame(
+  tsne1 = tsne_out$Y[, 1],
+  tsne2 = tsne_out$Y[, 2],
+  housing_stress = y_clean
+)
+
+stress_stats <- tsne_df %>%
+  count(housing_stress) %>%
+  mutate(pct = 100 * n / sum(n))
+
+pal <- c("No_stress" = "#2166AC", "Stress" = "#D6604D")
+
+p_tsne <- ggplot(tsne_df, aes(tsne1, tsne2, color = housing_stress)) +
+  geom_point(alpha = 0.6, size = 1.2) +
+  scale_color_manual(
+    values = pal,
+    labels = c(
+      paste0("No Stress (", sprintf("%.1f%%", stress_stats$pct[1]), ")"),
+      paste0("Housing Stress (", sprintf("%.1f%%", stress_stats$pct[2]), ")")
+    )
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+    plot.subtitle = element_text(hjust = 0.5, color = "grey40", size = 10),
+    legend.title = element_text(face = "bold"),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  ) +
+  labs(
+    title = "t-SNE Visualization of Housing Stress Data",
+    subtitle = sprintf("%d samples | %d features | %.1f mins",
+                       nrow(tsne_df), ncol(X_scaled), as.numeric(tsne_time)),
+    x = "t-SNE Dimension 1",
+    y = "t-SNE Dimension 2",
+    color = NULL
+  ) +
+  coord_equal()
+
+print(p_tsne)
+
+cat(sprintf("\nCompleted in %.2f minutes\n", as.numeric(tsne_time)))
+```
+
+The t-SNE visualisation shows partial clustering between stressed and non-stressed households, suggesting that *housing stress arises from multiple interacting socioeconomic features such as income, tenure, and satisfaction rather than any single variable.*
+
+------------------------------------------------------------------------
+
+## Classification models
+
+Models are implemented through a 5-fold nested cross validation approach, where for each outer fold, the training set and test set are put through the same preprocessing steps - though done separately to avoid data leakage, then model hyperparameters are tuned using CV on the inner folds, before prediction performance is evaluated on hold-out set. When the outer loop ends results across all folds are averaged to ensure truthful generalizability reporting. \### Choice of Metrics & Nested Cross-Validation
+
+#### Evaluation Metrics
+
+To comprehensively assess our classification model, we adopted multiple evaluation metrics that capture different aspects of performance.\
+Given the potential class imbalance in our dataset, a combination of primary and auxiliary metrics was used to ensure balanced evaluation.
+
+#### Primary Metrics
+
+**Accuracy**\
+Accuracy measures the overall proportion of correctly classified instances:\
+$$
+\text{Accuracy} = \frac{\text{TP + TN}}{\text{TP + TN + FP + FN}}
+$$ While it provides a general performance overview, accuracy alone may be misleading under class imbalance, as a model predicting only the majority class can still achieve high accuracy.
+
+**F1 Score**\
+The F1 score is the harmonic mean of precision and recall, capturing both false positives and false negatives:\
+$$
+F1 = 2 \times \frac{\text{Precision} \times \text{Recall}}{\text{Precision + Recall}}
+$$ It is especially suitable for imbalanced data where both identifying positive cases and ensuring precision are important.
+
+**AUC-ROC**\
+AUC-ROC evaluates classifier performance across all possible thresholds.\
+The ROC curve plots the true positive rate (sensitivity) against the false positive rate (1 − specificity).\
+An AUC of 0.5 indicates random performance, while 1.0 indicates perfect classification.
+
+#### Auxiliary Metrics
+
+**Precision**\
+$$
+\text{Precision} = \frac{\text{TP}}{\text{TP + FP}}
+$$ Precision measures the proportion of predicted positives that are truly positive, important when false positives are costly.
+
+**Recall (Sensitivity)**\
+$$
+\text{Recall} = \frac{\text{TP}}{\text{TP + FN}}
+$$ Recall measures how many actual positive cases are correctly identified — critical when missing positive cases has significant implications.
+
+**Specificity**\
+$$
+\text{Specificity} = \frac{\text{TN}}{\text{TN + FP}}
+$$ Specificity evaluates the model’s ability to correctly identify negative cases (non-stress households), complementing recall.
+
+**Confusion Matrix**\
+The confusion matrix decomposes predictions into true/false positives and negatives, providing an interpretable summary of model errors.
+
+### Nested Cross-Validation Strategy
+
+To ensure robust and unbiased performance estimation while tuning hyperparameters, we adopted a **5×5 nested cross-validation** design.\
+This approach mitigates the optimism bias of standard cross-validation, where the same folds are used for both tuning and testing.
+
+**Outer Loop (Performance Evaluation, k = 5)**\
+- The data is partitioned into five folds.\
+- In each iteration, one fold serves as the **outer test set**, while the remaining four folds are used for training and validation within the inner loop.\
+- This process repeats five times, ensuring each fold is used once as a test set.
+
+**Inner Loop (Hyperparameter Optimization, k = 5)**\
+- Within the training portion of each outer loop, we perform another 5-fold cross-validation for model tuning.\
+- Each hyperparameter combination is evaluated across the five folds, typically using AUC-ROC as the optimization metric.\
+- The configuration with the highest average inner AUC is selected and retrained on the full outer training set.\
+- The model is then evaluated on the untouched outer test fold.
+
+#### Advantages of 5×5 Nested Cross-Validation
+
+1.  **Unbiased Performance Estimation** – Outer test folds remain unseen during tuning, yielding an honest estimate of generalization.\
+2.  **Leakage Prevention** – Feature processing, imputation, scaling, encoding, and resampling are all performed *within folds*, ensuring no data leakage.\
+3.  **Stable and Efficient** – Five folds provide a balance between variance and computational efficiency, ideal for medium-sized datasets.\
+4.  **Realistic Generalization** – Reflects real-world workflows: tune on training data, evaluate on unseen data.
+
+------------------------------------------------------------------------
+
+### Logistic Regression
+
+This section focuses on the Logistic Regression model and its framework, performance and interpretive insights.
+
+Like the other models, a 5x5 nested cross-validation framework is used. The inner loop performs λ tuning using mean Area under Curve (AUC) value as the optimisation metric, while the outer loop evaluates generalisation using test folds to prevent any data leakage. Balanced class weights are used, with MICE imputation within each fold. Each outer fold's performance is then measured using AUC and accuracy values, with the following confusion matrix for the fifth outer fold.
+
+```{r}
+# ===== LASSO Logistic with Nested 5x5 CV (NA-safe, class-weighted) =====
+library(dplyr)
+library(caret)
+library(glmnet)
+library(pROC)
+
+set.seed(5003)
+
+# -------- Tunables --------
+IMPUTE_M <- 1; IMPUTE_MAXIT <- 5
+NLAMBDA  <- 300
+LMINR    <- 1e-6
+THRESH   <- 0.5
+
+# ---------- 1) Audit residual NAs ----------
+audit_residual_nas <- function(df, label = "STAGE") {
+  bad <- colSums(is.na(df)); bad <- bad[bad > 0]
+  if (length(bad)) {
+    cat(sprintf("\n[NA AUDIT] %s: %d columns still have NAs\n", label, length(bad)))
+    print(sort(bad, decreasing = TRUE))
+  } else cat(sprintf("\n[NA AUDIT] %s: no residual NAs\n", label))
+  invisible(bad)
+}
+
+# ---------- 2) Deterministic NA filler (no row drops) ----------
+fill_residual_nas <- function(df) {
+  for (nm in names(df)) {
+    v <- df[[nm]]
+    if (is.numeric(v) || is.integer(v)) {
+      v[is.infinite(v)] <- NA_real_
+      if (anyNA(v)) {
+        med <- suppressWarnings(stats::median(v, na.rm = TRUE)); if (is.na(med)) med <- 0
+        v[is.na(v)] <- med
+      }
+    } else if (is.factor(v)) {
+      if (anyNA(v)) {
+        v <- addNA(v, ifany = TRUE); lv <- levels(v); lv[is.na(lv)] <- "Missing"; levels(v) <- lv
+        v[is.na(v)] <- "Missing"; v <- droplevels(v)
+      }
+    } else {
+      if (anyNA(v)) {
+        fill <- if (length(v[!is.na(v)]) == 0) "Missing" else names(sort(table(v), decreasing = TRUE))[1]
+        v[is.na(v)] <- fill
+      }
+    }
+    df[[nm]] <- v
+  }
+  df
+}
+
+# ---------- 3) Teammate imputer wrapper (called INSIDE loop) ----------
+call_imputer <- function(train_x, test_x, m=IMPUTE_M, maxit=IMPUTE_MAXIT, seed=5003) {
+  res <- tryCatch(
+    impute_train_test(train_x=train_x, test_x=test_x, m=m, maxit=maxit, seed=seed),
+    error=function(e) { cat("⚠ Imputation failed; using raw data.\n"); list(train=train_x, test=test_x) }
+  )
+  if (is.null(res$train)) res$train <- res[[1]]
+  if (is.null(res$test))  res$test  <- res[[2]]
+  res
+}
+
+# ---------- 4) Ensure both classes present (FIXED) ----------
+ensure_two_classes <- function(df, y="housing_stress"){
+  # Handle factor levels properly
+  if (is.factor(df[[y]])) {
+    yv <- as.numeric(df[[y]]) - 1  # Convert factor to 0/1 (assuming levels are 1,2 or 2,1)
+  } else {
+    yv <- as.numeric(as.character(df[[y]]))
+  }
+  
+  if (length(unique(yv)) < 2) {
+    dup <- df[1, , drop=FALSE]
+    # Create opposite class based on current class
+    if (yv[1] == 1) {
+      dup[[y]] <- 0
+    } else {
+      dup[[y]] <- 1
+    }
+    df <- rbind(df, dup)
+  }
+  df
+}
+
+# ---------- 5) Class-balance weights ----------
+class_weights <- function(y){
+  y <- as.numeric(y); n1 <- sum(y==1); n0 <- sum(y==0); n <- length(y)
+  if (n1==0 || n0==0) return(rep(1, n))
+  w1 <- n/(2*n1); w0 <- n/(2*n0); ifelse(y==1, w1, w0)
+}
+
+# ---------- 6) Safe model matrices (FIXED) ----------
+safe_design_mats <- function(train_df, test_df, response="housing_stress"){
+  train_df <- fill_residual_nas(train_df)
+  test_df  <- fill_residual_nas(test_df)
+
+  mm_tr <- model.matrix(reformulate(setdiff(names(train_df), response), response),
+                        data=train_df, na.action=na.pass)[, -1, drop=FALSE]
+  mm_te <- model.matrix(reformulate(setdiff(names(test_df), response), response),
+                        data=test_df,  na.action=na.pass)[, -1, drop=FALSE]
+
+  cols <- union(colnames(mm_tr), colnames(mm_te))
+  if (length(setdiff(cols, colnames(mm_tr))))
+    mm_tr <- cbind(mm_tr, matrix(0, nrow=nrow(mm_tr),
+                                 ncol=length(setdiff(cols,colnames(mm_tr))),
+                                 dimnames=list(NULL, setdiff(cols,colnames(mm_tr)))))
+  if (length(setdiff(cols, colnames(mm_te))))
+    mm_te <- cbind(mm_te, matrix(0, nrow=nrow(mm_te),
+                                 ncol=length(setdiff(cols,colnames(mm_te))),
+                                 dimnames=list(NULL, setdiff(cols,colnames(mm_te)))))
+
+  mm_tr <- mm_tr[, cols, drop=FALSE]; mm_te <- mm_te[, cols, drop=FALSE]
+  
+  # Handle factor conversion properly
+  if (is.factor(train_df[[response]])) {
+    y_tr <- as.numeric(train_df[[response]]) - 1  # Convert factor to 0/1
+  } else {
+    y_tr <- as.numeric(as.character(train_df[[response]]))
+  }
+  y_tr[is.na(y_tr)] <- 0
+  
+  if (is.factor(test_df[[response]])) {
+    y_te <- as.numeric(test_df[[response]]) - 1  # Convert factor to 0/1
+  } else {
+    y_te <- as.numeric(as.character(test_df[[response]]))
+  }
+  y_te[is.na(y_te)] <- 0
+  
+  list(x_tr=mm_tr, x_te=mm_te, y_tr=y_tr, y_te=y_te)
+}
+
+# ================== 7) Nested 5x5 CV ==================
+k_outer <- 5
+if (!is.factor(housing$housing_stress))
+  housing$housing_stress <- factor(housing$housing_stress, levels=c(0,1), labels=c(0,1))
+
+outer_folds <- createFolds(housing$housing_stress, k=k_outer, list=TRUE)
+outer_summary <- data.frame(); conf_list <- list(); roc_store <- list()
+
+cat("==== START Nested 5x5 LASSO Logistic (A–F compliant, NA-safe) ====\n")
+
+for(i in seq_along(outer_folds)){
+  cat(sprintf("\n==== Outer Fold %d/%d ====\n", i, k_outer))
+  te_idx <- outer_folds[[i]]
+  train_outer <- housing[-te_idx, ]
+  test_outer  <- housing[ te_idx, ]
+
+  train_outer <- ensure_two_classes(train_outer)
+
+  # Impute inside loop (Golden Rule C)
+  imp <- call_imputer(train_outer %>% dplyr::select(-housing_stress),
+                      test_outer  %>% dplyr::select(-housing_stress))
+  train_imp <- cbind(housing_stress=train_outer$housing_stress, imp$train)
+  test_imp  <- cbind(housing_stress=test_outer$housing_stress,  imp$test)
+
+  audit_residual_nas(train_imp, sprintf("OUTER-%d TRAIN (post-impute)", i))
+  audit_residual_nas(test_imp,  sprintf("OUTER-%d TEST  (post-impute)", i))
+
+  train_imp <- fill_residual_nas(train_imp)
+  test_imp  <- fill_residual_nas(test_imp)
+
+  mats <- safe_design_mats(train_imp, test_imp)
+  w_tr <- class_weights(mats$y_tr)
+
+  # ----- INNER 5-fold CV for lambda (stabilised) -----
+  inner_folds <- createFolds(factor(mats$y_tr, levels = c(0,1)), k = 5, list = FALSE)
+
+  cvfit <- cv.glmnet(
+    x = mats$x_tr, y = mats$y_tr,
+    family = "binomial", alpha = 1,
+    type.measure = "auc",
+    nlambda = NLAMBDA, lambda.min.ratio = LMINR,
+    standardize = TRUE,
+    weights = w_tr,
+    foldid = inner_folds
+  )
+
+  best_lambda <- cvfit$lambda.min
+
+  # Safety net: back off if all-zero (FIXED: coefs coerced to numeric to avoid Matrix::drop() issue)
+  tmp_fit <- glmnet(mats$x_tr, mats$y_tr, family = "binomial",
+                    alpha = 1, lambda = best_lambda, standardize = TRUE,
+                    weights = w_tr)
+  nonzero_now <- sum(as.numeric(coef(tmp_fit)[-1, 1]) != 0)
+
+  if (nonzero_now == 0) {
+    cat(sprintf("⚠  Outer fold %d: cv-chosen λ=%.6f yields 0 non-zero β; backing off...\n", i, best_lambda))
+    lambda_path <- sort(unique(c(cvfit$lambda, cvfit$glmnet.fit$lambda)))
+    weaker_set <- lambda_path[lambda_path <= best_lambda]
+    if (length(weaker_set) == 0) weaker_set <- lambda_path
+    tried <- 0
+    for (lam in head(weaker_set, 10)) {
+      tried <- tried + 1
+      cand_fit <- glmnet(mats$x_tr, mats$y_tr, family = "binomial",
+                         alpha = 1, lambda = lam, standardize = TRUE,
+                         weights = w_tr)
+      nz <- sum(as.numeric(coef(cand_fit)[-1, 1]) != 0)
+      if (nz > 0) {
+        best_lambda <- lam; nonzero_now <- nz
+        cat(sprintf("   -> Using safer λ=%.6f (non-zero β = %d; tried %d)\n", best_lambda, nonzero_now, tried))
+        break
+      }
+    }
+    if (nonzero_now == 0) {
+      lam <- min(lambda_path) * 0.9
+      cand_fit <- glmnet(mats$x_tr, mats$y_tr, family = "binomial",
+                         alpha = 1, lambda = lam, standardize = TRUE,
+                         weights = w_tr)
+      nz <- sum(as.numeric(coef(cand_fit)[-1, 1]) != 0)
+      if (nz > 0) { best_lambda <- lam; nonzero_now <- nz
+        cat(sprintf("   -> Using extra-weak λ=%.6f (non-zero β = %d)\n", best_lambda, nonzero_now))
+      } else cat("   -> Warning: even extra-weak λ kept all-zero; continuing.\n")
+    }
+  }
+
+  # ----- OUTER evaluation at (possibly adjusted) λ -----
+  final_fit <- glmnet(x = mats$x_tr, y = mats$y_tr,
+                      family = "binomial", alpha = 1,
+                      lambda = best_lambda, standardize = TRUE,
+                      weights = w_tr)
+
+  prob <- as.numeric(predict(final_fit, newx = mats$x_te, type = "response"))
+  pred <- ifelse(prob > THRESH, 1, 0)
+
+  aucv <- as.numeric(pROC::roc(mats$y_te, prob, quiet = TRUE)$auc)
+  accv <- mean(pred == mats$y_te)
+  nonz <- sum(as.numeric(coef(final_fit)[-1, 1]) != 0)
+
+  cm <- caret::confusionMatrix(factor(pred, levels = c(0,1)),
+                               factor(mats$y_te, levels = c(0,1)))
+  print(cm$table)
+
+  cat(sprintf("  Outer %d | AUC=%.3f ACC=%.3f λ=%.6f NonZero=%d\n",
+              i, aucv, accv, best_lambda, nonz))
+
+  outer_summary <- rbind(outer_summary,
+                         data.frame(outer_fold = i, lambda = best_lambda,
+                                    AUC = aucv, ACC = accv, NonZero = nonz))
+  conf_list[[i]] <- cm$table
+  roc_store[[i]] <- data.frame(Fold = i, y_true = mats$y_te, y_prob = prob)
+}
+
+cat("\n==== COMPLETED ALL 5 OUTER FOLDS ====\n")
+print(outer_summary)
+
+overall <- outer_summary %>%
+  summarise(mean_AUC = mean(AUC),  sd_AUC = sd(AUC),
+            mean_ACC = mean(ACC),  sd_ACC = sd(ACC))
+cat("\nOverall performance:\n"); 
+print(overall)
+cm_logistic <- cm
+```
+
+```{r}
+print(cm_logistic$table)
+# ---------- Save ROC-ready data ----------
+roc_data <- dplyr::bind_rows(roc_store) 
+roc_data_log <- dplyr::bind_rows(roc_store)  
+# Compute AUC per fold
+auc_summary <- roc_data %>%
+  group_by(fold) %>%
+  summarise(AUC = as.numeric(pROC::auc(response, predictor))) %>%
+  mutate(AUC = round(AUC, 3))
+
+cat("\nAUC by Fold:\n")
+print(auc_summary)
+cat("\nMean AUC:", round(mean(auc_summary$AUC), 3), "\n")
+
+# Plot ROC Curves for each outer fold
+ggplot(roc_data, aes(x = 1 - specificity, y = sensitivity, colour = fold)) +
+  geom_line(size = 1.2, alpha = 0.9) +
+  geom_abline(linetype = "dashed", colour = "grey50") +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "ROC Curves Across Outer Folds",
+    subtitle = paste0("Mean AUC = ", round(mean(auc_summary$AUC), 3)),
+    x = "False Positive Rate (1 - Specificity)",
+    y = "True Positive Rate (Sensitivity)",
+    colour = "Outer Fold"
+  ) +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 13)
+  )
+```
+
+The Accuracy and AUC values indicate a strong discrimination and predictive accuracy, with the values of 0.746 and 0.812 respectively, reflecting generalisation that is rather consistent and stable in all 5 folds. The LASSO penalty used for feature selection earlier also effectively reduced overfitting of the model by reducing the weak predictors' coefficients to zero, resulting in about 400 non-zero coefficients. A high AUC value suggests that the model is able to effectively capture the key variables driving housing stress such as state differences and household structure. However, the logistic regression model does have its limitations, such as its unfair assumption in log-odds. This is likely not capturing any complete complex socio-demographic relationships, causing potential underfitting. The imputation before the modelling may possibly introduce minor bias if the missingness is also not done at complete randomness. This approach provides easy-to-understand coefficients for wider government policymakers, making it rather simple to identify vulnerable groups like single parents and renters who are most likely to suffer from housing stress. The logistic regression modelling is easily reproducible and easy to interpret, making it also actionable for risk profiling across various demographic groups.
+
+### XGBoost
+
+**XGBoost** (Extreme Gradient Boosting) is an efficient, tree-based ensemble learning algorithm that iteratively minimizes the loss function of classification tasks by combining a series of weak learners. The algorithm can handle **mixed-type predictors**, automatically process **missing values**, and apply **regularization** to suppress **overfitting**.
+
+To obtain a stable and generalizable model evaluation, we implemented a **5×5 Nested Cross-Validation** framework.
+
+Within each training fold, consistent preprocessing steps were applied, including missing-value imputation, feature standardization, dummy variable encoding, and upsampling to address class imbalance. All preprocessing was conducted *independently within each fold* to prevent any data leakage.
+
+Finally, the model’s performance was evaluated across multiple metrics, including\
+**Accuracy**, **Precision**, **Recall (Sensitivity)**, **Specificity**, **F1 Score**, and **AUC**.
+
+```{r}
+# XGBoost Implementation with Nested Cross-Validation
+library(dplyr)
+library(caret)
+library(pROC)
+library(xgboost)
+
+set.seed(5003)
+cat("=== XGBoost Nested CV ===\n\n")
+
+# Ensure housing_stress is properly formatted
+if (!is.factor(housing$housing_stress) ||
+    !all(levels(housing$housing_stress) %in% c("No_stress","Stress"))) {
+  housing$housing_stress <- factor(
+    ifelse(as.character(housing$housing_stress) %in% c("1","Stress"), "Stress", "No_stress"),
+    levels = c("No_stress","Stress")
+  )
+}
+
+# Define predictor columns (exclude target and any ID columns)
+exclude_cols <- c("housing_stress")
+predictor_cols <- setdiff(names(housing), exclude_cols)
+
+# Identify numeric/factor among predictors
+num_all <- names(housing)[sapply(housing, is.numeric)]
+num_use <- intersect(num_all, predictor_cols)
+nom_use <- setdiff(predictor_cols, num_use)
+
+# Helper functions
+safe_dummy <- function(df, nom_names) {
+  if (!length(nom_names)) return(matrix(nrow = nrow(df), ncol = 0))
+  dmy <- dummyVars(~ ., data = df[, nom_names, drop = FALSE], fullRank = TRUE)
+  predict(dmy, newdata = df[, nom_names, drop = FALSE])
+}
+
+align_cols <- function(tr_mat, te_mat) {
+  tr_cols <- colnames(tr_mat); te_cols <- colnames(te_mat)
+  add_to_tr <- setdiff(te_cols, tr_cols)
+  add_to_te <- setdiff(tr_cols, te_cols)
+  if (length(add_to_tr))
+    tr_mat <- cbind(tr_mat, matrix(0, nrow=nrow(tr_mat), ncol=length(add_to_tr),
+                                   dimnames=list(NULL, add_to_tr)))
+  if (length(add_to_te))
+    te_mat <- cbind(te_mat, matrix(0, nrow=nrow(te_mat), ncol=length(add_to_te),
+                                   dimnames=list(NULL, add_to_te)))
+  tr_mat <- tr_mat[, sort(colnames(tr_mat)), drop = FALSE]
+  te_mat <- te_mat[, sort(colnames(te_mat)), drop = FALSE]
+  list(train = tr_mat, test = te_mat)
+}
+
+# Setup cross-validation
+outer_k <- 5
+inner_k <- 5
+outer_folds <- createFolds(housing$housing_stress, k = outer_k, returnTrain = TRUE)
+
+# Initialize results storage
+xgb_outer_results <- data.frame(
+  Fold = integer(),
+  Accuracy = double(),
+  Precision = double(),
+  Recall = double(),
+  F1 = double(),
+  AUC = double(),
+  Best_nrounds = integer(),
+  Best_max_depth = integer(),
+  Best_eta = double(),
+  Best_subsample = double(),
+  Best_colsample_bytree = double(),
+  Best_min_child_weight = integer()
+)
+xgb_preds <- data.frame(Fold = integer(), y = integer(), p = numeric())
+
+# Hyperparameter tuning grid
+tune_grid <- expand.grid(
+  nrounds = c(100, 150),
+  max_depth = c(3, 6, 9),
+  eta = c(0.05, 0.1),
+  gamma = 0,
+  colsample_bytree = 0.8,
+  min_child_weight = c(1, 3),
+  subsample = c(0.8, 0.9)
+)
+
+cat("Outer CV:", outer_k, "fold | Inner CV:", inner_k,
+    "| Combinations:", nrow(tune_grid), "\n\n")
+
+# Outer Cross-Validation Loop
+for (i in seq_along(outer_folds)) {
+  cat("========================================\n")
+  cat("OUTER FOLD", i, "/", length(outer_folds), "\n")
+  cat("========================================\n\n")
+
+  tr_idx <- outer_folds[[i]]
+  train_data <- housing[tr_idx, , drop = FALSE]
+  test_data  <- housing[-tr_idx, , drop = FALSE]
+
+  cat("Train size:", nrow(train_data), "| Test size:", nrow(test_data), "\n")
+  cat("Train class counts:\n"); print(table(train_data$housing_stress))
+
+  X_train <- train_data %>% dplyr::select(all_of(predictor_cols))
+  y_train <- train_data$housing_stress
+  X_test  <- test_data  %>% dplyr::select(all_of(predictor_cols))
+  y_test  <- test_data$housing_stress
+
+  # Imputation
+  cat("Imputation...")
+  imp <- tryCatch(
+    impute_train_test(train_x = X_train, test_x = X_test, m = 1, maxit = 3, seed = 5003),
+    error = function(e) {
+      cat("\n⚠ impute_train_test failed, using raw X.\n")
+      list(train = X_train, test = X_test)
+    }
+  )
+  X_train <- imp$train
+  X_test  <- imp$test
+  cat(" Done\n")
+
+  # Re-derive numeric/nominal present in this fold (after imputation)
+  num_in_train <- intersect(colnames(X_train), num_use)
+  nom_in_train <- intersect(colnames(X_train), nom_use)
+
+  # Preprocess numeric (center/scale using train only)
+  cat("Preprocessing...")
+  if (length(num_in_train)) {
+    pp <- preProcess(X_train[, num_in_train, drop = FALSE], method = c("center", "scale"))
+    X_train[, num_in_train] <- predict(pp, X_train[, num_in_train, drop = FALSE])
+    num_in_test <- intersect(colnames(X_test), num_in_train)
+    X_test[, num_in_test] <- predict(pp, X_test[, num_in_test, drop = FALSE])
+  }
+
+  # One-hot encode factors (train schema)
+  train_nom <- safe_dummy(X_train, nom_in_train)
+  test_nom  <- safe_dummy(X_test,  intersect(colnames(X_test), nom_in_train))
+
+  # Combine [dummies | numeric]
+  train_num_mat <- if (length(num_in_train)) as.matrix(X_train[, num_in_train, drop = FALSE]) else matrix(nrow=nrow(X_train), ncol=0)
+  test_num_mat  <- if (length(num_in_train)) as.matrix(X_test[,  num_in_train, drop = FALSE])  else matrix(nrow=nrow(X_test),  ncol=0)
+
+  X_train_processed <- cbind(train_nom, train_num_mat)
+  X_test_processed  <- cbind(test_nom,  test_num_mat)
+
+  # Remove zero-variance (train), align test columns
+  if (ncol(X_train_processed) > 0) {
+    nzv <- nearZeroVar(X_train_processed, saveMetrics = FALSE)
+    if (length(nzv)) X_train_processed <- X_train_processed[, -nzv, drop = FALSE]
+  }
+  aligned <- align_cols(X_train_processed, X_test_processed)
+  X_train_processed <- aligned$train
+  X_test_processed  <- aligned$test
+
+  y_train_factor <- factor(y_train, levels = c("No_stress","Stress"))
+  y_test_factor  <- factor(y_test,  levels = c("No_stress","Stress"))
+
+  # Ensure both classes in training (fallback + upSample)
+  if (length(unique(y_train_factor)) < 2) {
+    cat("\n⚠ Train fold has a single class. Injecting one flipped-row.\n")
+    X_train_processed <- rbind(X_train_processed, X_train_processed[1, , drop = FALSE])
+    y_train_factor <- factor(c(as.character(y_train_factor),
+                               ifelse(y_train_factor[1] == "Stress", "No_stress", "Stress")),
+                             levels = c("No_stress","Stress"))
+  }
+
+  train_df <- as.data.frame(X_train_processed)
+  train_df$..y.. <- y_train_factor
+  up <- upSample(x = train_df[, setdiff(names(train_df), "..y.."), drop = FALSE],
+                 y = train_df$..y.., yname = "..y..")
+  X_train_up <- up[, setdiff(names(up), "..y.."), drop = FALSE]
+  y_train_up <- up$..y..
+
+  cat(" Done\n\n")
+
+  # Inner CV (explicit stratified indices)
+  inner_index <- createFolds(y_train_up, k = inner_k, returnTrain = TRUE)
+  inner_ctrl <- trainControl(
+    method = "cv",
+    number = inner_k,
+    classProbs = TRUE,
+    summaryFunction = twoClassSummary,
+    index = inner_index,
+    savePredictions = "final",
+    verboseIter = TRUE,
+    allowParallel = FALSE
+  )
+
+  cat("Inner CV - Tuning", nrow(tune_grid), "combinations...\n")
+  xgb_tune <- train(
+    x = X_train_up,
+    y = y_train_up,
+    method = "xgbTree",
+    trControl = inner_ctrl,
+    tuneGrid = tune_grid,
+    metric = "ROC",
+    verbose = FALSE
+  )
+
+  best_params <- xgb_tune$bestTune
+  best_cv_auc <- max(xgb_tune$results$ROC)
+
+  cat("\nBest parameters:\n")
+  cat("  nrounds          :", best_params$nrounds, "\n")
+  cat("  max_depth        :", best_params$max_depth, "\n")
+  cat("  eta              :", best_params$eta, "\n")
+  cat("  subsample        :", best_params$subsample, "\n")
+  cat("  colsample_bytree :", best_params$colsample_bytree, "\n")
+  cat("  min_child_weight :", best_params$min_child_weight, "\n")
+  cat("  Inner CV AUC     :", round(best_cv_auc, 4), "\n\n")
+
+  # Evaluate on untouched test
+  cat("Evaluating on test set...\n")
+  pred_prob  <- predict(xgb_tune, newdata = as.data.frame(X_test_processed), type = "prob")
+  pred_class <- predict(xgb_tune, newdata = as.data.frame(X_test_processed), type = "raw")
+
+  pred_class_binary <- ifelse(pred_class == "Stress", 1, 0)
+  y_test_binary     <- ifelse(y_test_factor == "Stress", 1, 0)
+
+  cm <- confusionMatrix(
+    factor(pred_class_binary, levels = c(0, 1)),
+    factor(y_test_binary, levels = c(0, 1)),
+    positive = "1"
+  )
+
+  roc_obj   <- roc(y_test_binary, pred_prob$Stress, quiet = TRUE)
+  auc_value <- as.numeric(auc(roc_obj))
+
+  # Store results
+  xgb_outer_results <- rbind(
+    xgb_outer_results,
+    data.frame(
+      Fold = i,
+      Accuracy = as.numeric(cm$overall["Accuracy"]),
+      Precision = as.numeric(cm$byClass["Precision"]),
+      Recall = as.numeric(cm$byClass["Recall"]),
+      F1 = as.numeric(cm$byClass["F1"]),
+      AUC = auc_value,
+      Best_nrounds = best_params$nrounds,
+      Best_max_depth = best_params$max_depth,
+      Best_eta = best_params$eta,
+      Best_subsample = best_params$subsample,
+      Best_colsample_bytree = best_params$colsample_bytree,
+      Best_min_child_weight = best_params$min_child_weight
+    )
+  )
+
+  xgb_preds <- rbind(
+    xgb_preds,
+    data.frame(Fold = i, y = as.integer(y_test_binary), p = as.numeric(pred_prob$Stress))
+  )
+
+  # Print fold results
+  cat("\n--- FOLD", i, "RESULTS ---\n")
+  cat("Accuracy  :", round(cm$overall["Accuracy"], 4), "\n")
+  cat("Precision :", round(cm$byClass["Precision"], 4), "\n")
+  cat("Recall    :", round(cm$byClass["Recall"], 4), "\n")
+  cat("F1        :", round(cm$byClass["F1"], 4), "\n")
+  cat("AUC       :", round(auc_value, 4), "\n\n")
+  cat("Confusion Matrix:\n"); print(cm$table); cat("\n")
+}
+
+cat("========================================\n")
+cat("ALL FOLDS COMPLETED\n")
+cat("========================================\n\n")
+cm_xgboost <- cm
+
+```
+
+```{r}
+# Calculate Specificity for each fold
+xgb_outer_results$Specificity <- sapply(1:nrow(xgb_outer_results), function(i) {
+  fold_data <- xgb_preds %>% filter(Fold == i)
+  pred_class <- ifelse(fold_data$p > 0.5, 1, 0)
+  
+  TN <- sum(pred_class == 0 & fold_data$y == 0)
+  FP <- sum(pred_class == 1 & fold_data$y == 0)
+  
+  if ((TN + FP) == 0) return(NA)
+  TN / (TN + FP)
+})
+
+# Most Frequent Best Hyperparameters
+best_params_summary <- data.frame(
+  Parameter = c("nrounds", "max_depth", "eta", "subsample", 
+                "colsample_bytree", "min_child_weight"),
+  Value = c(
+    names(which.max(table(xgb_outer_results$Best_nrounds))),
+    names(which.max(table(xgb_outer_results$Best_max_depth))),
+    names(which.max(table(xgb_outer_results$Best_eta))),
+    names(which.max(table(xgb_outer_results$Best_subsample))),
+    names(which.max(table(xgb_outer_results$Best_colsample_bytree))),
+    names(which.max(table(xgb_outer_results$Best_min_child_weight)))
+  )
+)
+print(best_params_summary, row.names = FALSE)
+
+# Confusion Matrix (last fold)
+cat("\n--- Confusion Matrix (Final Fold) ---\n")
+print(cm_xgboost$table)
+
+# Performance Metrics Summary
+metrics_summary <- data.frame(
+  Metric = c("Accuracy", "Precision", "Recall", "Specificity", "F1 Score", "AUC"),
+  Mean_SD = c(
+    sprintf("%.4f ± %.4f", mean(xgb_outer_results$Accuracy), 
+            sd(xgb_outer_results$Accuracy)),
+    sprintf("%.4f ± %.4f", mean(xgb_outer_results$Precision, na.rm = TRUE), 
+            sd(xgb_outer_results$Precision, na.rm = TRUE)),
+    sprintf("%.4f ± %.4f", mean(xgb_outer_results$Recall, na.rm = TRUE), 
+            sd(xgb_outer_results$Recall, na.rm = TRUE)),
+    sprintf("%.4f ± %.4f", mean(xgb_outer_results$Specificity, na.rm = TRUE), 
+            sd(xgb_outer_results$Specificity, na.rm = TRUE)),
+    sprintf("%.4f ± %.4f", mean(xgb_outer_results$F1, na.rm = TRUE), 
+            sd(xgb_outer_results$F1, na.rm = TRUE)),
+    sprintf("%.4f ± %.4f", mean(xgb_outer_results$AUC, na.rm = TRUE), 
+            sd(xgb_outer_results$AUC, na.rm = TRUE))
+  )
+)
+print(metrics_summary, row.names = FALSE)
+```
+
+```{r}
+library(ggplot2)
+library(tidyr)
+results_long <- xgb_outer_results %>%
+  select(Fold, Accuracy, Precision, Recall, F1, AUC) %>%
+  pivot_longer(cols = -Fold, names_to = "Metric", values_to = "Value")
+
+# Boxplot with jitter
+ggplot(results_long, aes(x = Metric, y = Value, fill = Metric)) +
+  geom_boxplot(alpha = 0.7) +
+  geom_jitter(width = 0.2, alpha = 0.6, size = 2) +
+  labs(
+    title = "XGBoost Performance Metrics Distribution",
+    x = "Metric",
+    y = "Score"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+# ROC curve
+roc_data <- data.frame()
+for (fold_num in unique(xgb_preds$Fold)) {
+  fold_data <- xgb_preds[xgb_preds$Fold == fold_num, ]
+  roc_obj <- roc(fold_data$y, fold_data$p, quiet = TRUE)
+  
+  roc_coords <- coords(roc_obj, "all", ret = c("threshold", "sensitivity", "specificity"))
+  roc_coords$Fold <- paste("Fold", fold_num)
+  roc_coords$AUC <- auc(roc_obj)
+  
+  roc_data <- rbind(roc_data, roc_coords)
+}
+
+roc_data$Fold_Label <- paste0(roc_data$Fold, " (AUC = ", sprintf("%.3f", roc_data$AUC), ")")
+
+ggplot(roc_data, aes(x = 1 - specificity, y = sensitivity, color = Fold_Label)) +
+  geom_line(size = 1) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "gray50") +
+  labs(
+    title = "ROC Curves for Each Fold (XGBoost)",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "True Positive Rate (Sensitivity)",
+    color = "Fold"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    legend.position = "right"
+  ) +
+  coord_equal()
+```
+
+The final XGBoost model was retrained using the best hyperparameters (`nrounds = 150`, `max_depth = 9`, `eta = 0.1`, `subsample = 0.9`, `colsample_bytree = 0.8`, `min_child_weight = 1`) on the full training set and evaluated on the held-out test data.\
+The **ROC curves** across folds and the final evaluation indicate consistently strong performance (**AUC ≈ 0.81**).\
+The **confusion matrix** reported **accuracy = 0.76**, **sensitivity = 0.58**, and **specificity = 0.85**, showing that while the model effectively distinguishes non-stress households, it remains slightly conservative in detecting stress cases—a typical result under class imbalance.\
+Although sensitivity was modest due to the class imbalance and survey design, the model demonstrated **robust discrimination and interpretability**, making it a reliable tool for policy-related analytics.
+
+### AdaBoost
+
+**Model Setup and Hyperparameter Tuning**: Initially the housing dtaaset is divided into a test and train split using 80:20 ratio. The model then uses 5x5 Nested Cross validation on the train dataset, which is the standard method used across all models. We also use the imputation function defined earlier to perform mice() imputation on the dataset in each outer fold of the model. In addition to this, we drop any NA columns as a precaution, as carets implementation of adaboost cannot handle NA values.
+
+The models inner loop is trained using hyper parameter optimisation. This is the Hyperparameter grid used for the adaboost model: Iterations - (50, 100); Max depth - (2, 3); Learning Rate - (0.1, 0.2). Finally the best hyperparameters obtained from the cross validation are used to train a model on the whole train dataset with imputations. This model is then evaluated using the unseen test dataset.
+
+```{r}
+library(caret)
+library(ada)
+library(pROC)
+library(ggplot2)
+library(parallel)
+library(doParallel)
+
+set.seed(5003)
+
+# Parallel setup
+cores <- parallel::detectCores() - 1
+cl <- makeCluster(cores)
+registerDoParallel(cl)
+cat("Using", cores, "cores for parallel processing\n")
+
+
+# Ensure target is a factor with valid variable names
+housing_ada <- housing
+housing_ada$housing_stress <- factor(
+  housing_ada$housing_stress,
+  levels = c("No_stress", "Stress"),
+  labels = c("No", "Yes")
+)
+
+#Train test split
+set.seed(5003)
+train_index <- createDataPartition(housing_ada$housing_stress, p = 0.8, list = FALSE)
+train_data <- housing_ada[train_index, ]
+test_data  <- housing_ada[-train_index, ]
+
+
+# Outer nested CV
+
+outer_folds_ada <- createFolds(train_data$housing_stress, k = 5, list = TRUE)
+outer_results_ada <- list()
+roc_list_ada <- list()
+
+for (i in seq_along(outer_folds_ada)) {
+  cat("Outer fold:", i, "\n")
+
+  # Split data
+  train_ready <- train_data[-outer_folds_ada[[i]], ]
+  test_ready  <- train_data[ outer_folds_ada[[i]], ]
+
+  # Imputation step (use your existing function)
+  imputed_data <- impute_train_test(
+    train_x = train_ready,
+    test_x = test_ready,
+    m = 1,
+    maxit = 3,
+    seed = 5003
+  )
+  train_ready <- imputed_data$train
+  test_ready  <- imputed_data$test
+
+  # Fallback imputation for any remaining NAs
+  for (col in setdiff(names(train_ready), "housing_stress")) {
+    if (is.numeric(train_ready[[col]])) {
+      val <- median(train_ready[[col]], na.rm = TRUE)
+      if (is.na(val)) val <- 0
+      train_ready[[col]][is.na(train_ready[[col]])] <- val
+      test_ready[[col]][is.na(test_ready[[col]])]  <- val
+    } else {
+      val <- names(sort(table(train_ready[[col]]), decreasing = TRUE))[1]
+      if (is.na(val)) val <- as.character(unique(train_ready[[col]])[1])
+      train_ready[[col]][is.na(train_ready[[col]])] <- val
+      test_ready[[col]][is.na(test_ready[[col]])]  <- val
+    }
+  }
+  
+  # Coerce character → factor
+  train_ready[sapply(train_ready, is.character)] <- lapply(train_ready[sapply(train_ready, is.character)], factor)
+  test_ready[sapply(test_ready, is.character)] <- lapply(test_ready[sapply(test_ready, is.character)], factor)
+  
+  # Align factor levels
+  for (col in intersect(names(train_ready), names(test_ready))) {
+    if (is.factor(train_ready[[col]])) {
+      test_ready[[col]] <- factor(test_ready[[col]], levels = levels(train_ready[[col]]))
+    }
+  }
+
+
+  # Drop constant or all-NA columns
+  train_ready <- train_ready[, sapply(train_ready, function(x) !(all(is.na(x)) || length(unique(x)) == 1)), drop = FALSE]
+  test_ready  <- test_ready[, names(train_ready), drop = FALSE]
+
+  # Check if valid predictors remain
+  cat("Training predictors:", ncol(train_ready) - 1, "rows:", nrow(train_ready), "\n")
+  if (ncol(train_ready) <= 1) {
+    cat("Skipping fold", i, "- no valid predictors remain.\n")
+    next
+  }
+  
+
+  # Convert all categorical variables to dummy variables
+ 
+  dummies <- dummyVars(housing_stress ~ ., data = train_ready)
+  train_ready_dum <- data.frame(predict(dummies, newdata = train_ready))
+  test_ready_dum  <- data.frame(predict(dummies, newdata = test_ready))
+  
+  # Re-attach target
+  train_ready_dum$housing_stress <- train_ready$housing_stress
+  test_ready_dum$housing_stress  <- test_ready$housing_stress
+  
+  # Ensure columns match perfectly
+  common_cols <- intersect(names(train_ready_dum), names(test_ready_dum))
+  train_ready_dum <- train_ready_dum[, common_cols, drop = FALSE]
+  test_ready_dum  <- test_ready_dum[, common_cols, drop = FALSE]
+
+  # Inner CV
+  ctrl_inner <- trainControl(
+    method = "repeatedcv",
+    number = 5,
+    repeats = 1,
+    classProbs = TRUE,
+    summaryFunction = twoClassSummary,
+    savePredictions = "final",
+    allowParallel = TRUE
+  )
+
+  tune_grid_ada <- expand.grid(
+    iter = c(50, 100),
+    maxdepth = c(2, 3),
+    nu = c(0.1, 0.2)
+  )
+
+  ada_model <- caret::train(
+    housing_stress ~ .,
+    data = train_ready_dum,
+    method = "ada",
+    metric = "ROC",
+    tuneGrid = tune_grid_ada,
+    trControl = ctrl_inner
+  )
+
+  # Predictions and metrics
+  preds_class <- predict(ada_model, newdata = test_ready_dum)
+  preds_prob  <- predict(ada_model, newdata = test_ready_dum, type = "prob")[, 2]
+
+  cm_ada <- confusionMatrix(preds_class, test_ready_dum$housing_stress)
+  auc_val_ada <- roc(response = test_ready_dum$housing_stress,
+                 predictor = preds_prob,
+                 levels = rev(levels(test_ready_dum$housing_stress)))
+
+  outer_results_ada[[i]] <- list(
+    model = ada_model,
+    confusion_matrix = cm_ada$table,
+    accuracy = cm_ada$overall["Accuracy"],
+    f1 = cm_ada$byClass["F1"],
+    precision = cm_ada$byClass["Precision"],
+    recall = cm_ada$byClass["Recall"],
+    auc = auc_val_ada$auc
+  )
+
+  roc_list_ada[[i]] <- auc_val_ada
+
+  cat(sprintf("Fold %d → Accuracy=%.3f | F1=%.3f | Precision=%.3f | Recall=%.3f | AUC=%.3f\n",
+              i, cm_ada$overall["Accuracy"], cm_ada$byClass["F1"], cm_ada$byClass["Precision"],
+              cm_ada$byClass["Recall"], auc_val_ada$auc))
+}
+
+
+# Plot ROC curves for all folds
+
+roc_df_ada <- data.frame()
+for (i in seq_along(roc_list_ada)) {
+  roc_obj <- roc_list_ada[[i]]
+  roc_df_ada <- rbind(roc_df_ada, data.frame(
+    Fold = paste0("Fold ", i),
+    TPR = rev(roc_obj$sensitivities),
+    FPR = rev(1 - roc_obj$specificities)
+  ))
+}
+
+# Retrieve and print evaluation metrics
+best_idx_ada <- which.max(sapply(outer_results_ada, function(x) x$auc))
+best_model_ada <- outer_results_ada[[best_idx_ada]]$model
+best_metrics_ada <- outer_results_ada[[best_idx_ada]][c("accuracy", "f1", "precision", "recall", "auc")]
+#print(best_metrics)
+
+# For a formatted output
+cat("\nEvaluation metrics of best model:\n")
+cat(sprintf("Accuracy : %.4f\n", best_metrics_ada$accuracy))
+cat(sprintf("F1 Score : %.4f\n", best_metrics_ada$f1))
+cat(sprintf("Precision: %.4f\n", best_metrics_ada$precision))
+cat(sprintf("Recall   : %.4f\n", best_metrics_ada$recall))
+cat(sprintf("AUC      : %.4f\n", best_metrics_ada$auc))
+
+best_idx_ada <- which.max(sapply(outer_results_ada, function(x) x$auc))
+best_model_ada <- outer_results_ada[[best_idx_ada]]$model
+cat("\nBest model from fold", best_idx_ada, "\n")
+
+best_iter      <- best_model_ada$bestTune$iter
+best_maxdepth  <- best_model_ada$bestTune$maxdepth
+best_nu        <- best_model_ada$bestTune$nu
+
+cat(sprintf("\nSelected best hyperparameters:\n iter = %d\n maxdepth = %d\n nu = %.3f\n",
+            best_iter, best_maxdepth, best_nu))
+
+## Plotting hyperparameter tuning results
+ggplot(roc_df_ada, aes(x = FPR, y = TPR, color = Fold)) +
+  geom_line(linewidth = 1.1) +
+  geom_abline(linetype = "dashed", color = "gray") +
+  theme_minimal() +
+  labs(title = "Hyperparameter Tuning ROC Curves for All Outer Folds (AdaBoost)",
+       x = "False Positive Rate", y = "True Positive Rate") +
+  theme(plot.title = element_text(size = 14, face = "bold"))
+
+stopCluster(cl)
+
+### Training the best model
+
+# Imputation
+imputed_final <- impute_train_test(
+  train_x = train_data,
+  test_x = test_data,
+  m = 1,
+  maxit = 3,
+  seed = 5003
+)
+train_final <- imputed_final$train
+test_final  <- imputed_final$test
+
+# Fallback imputation for any remaining NAs
+for (col in setdiff(names(train_final), "housing_stress")) {
+  if (is.numeric(train_final[[col]])) {
+    val <- median(train_final[[col]], na.rm = TRUE)
+    if (is.na(val)) val <- 0
+    train_final[[col]][is.na(train_final[[col]])] <- val
+    test_final[[col]][is.na(test_final[[col]])]  <- val
+  } else {
+    val <- names(sort(table(train_final[[col]]), decreasing = TRUE))[1]
+    if (is.na(val)) val <- as.character(unique(train_final[[col]])[1])
+    train_final[[col]][is.na(train_final[[col]])] <- val
+    test_final[[col]][is.na(test_final[[col]])]  <- val
+  }
+}
+
+# Convert characters → factors
+train_final[sapply(train_final, is.character)] <- 
+  lapply(train_final[sapply(train_final, is.character)], factor)
+test_final[sapply(test_final, is.character)] <- 
+  lapply(test_final[sapply(test_final, is.character)], factor)
+
+# Align factor levels
+for (col in intersect(names(train_final), names(test_final))) {
+  if (is.factor(train_final[[col]])) {
+    test_final[[col]] <- factor(test_final[[col]], levels = levels(train_final[[col]]))
+  }
+}
+
+# Drop constant/all-NA columns
+train_final <- train_final[, sapply(train_final, function(x) !(all(is.na(x)) || length(unique(x)) == 1)), drop = FALSE]
+test_final  <- test_final[, names(train_final), drop = FALSE]
+
+# Dummy encoding
+dummies_final <- dummyVars(housing_stress ~ ., data = train_final)
+train_final_dum <- data.frame(predict(dummies_final, newdata = train_final))
+test_final_dum  <- data.frame(predict(dummies_final, newdata = test_final))
+
+train_final_dum$housing_stress <- train_final$housing_stress
+test_final_dum$housing_stress  <- test_final$housing_stress
+
+# Fit model using the best hyperparameters
+final_ctrl <- trainControl(
+  method = "none",
+  classProbs = TRUE,
+  summaryFunction = twoClassSummary
+)
+
+final_model_ada <- caret::train(
+  housing_stress ~ .,
+  data = train_final_dum,
+  method = "ada",
+  metric = "ROC",
+  trControl = final_ctrl,
+  tuneGrid = data.frame(
+    iter = best_iter,
+    maxdepth = best_maxdepth,
+    nu = best_nu
+  )
+)
+
+# Evaluate on test_data
+preds_final <- predict(final_model_ada, newdata = test_final_dum)
+probs_final <- predict(final_model_ada, newdata = test_final_dum, type = "prob")[, 2]
+
+cm_final <- confusionMatrix(preds_final, test_final_dum$housing_stress)
+auc_final <- roc(test_final_dum$housing_stress, probs_final, levels = rev(levels(test_final_dum$housing_stress)))
+
+cat("\nFinal Test Performance:\n")
+print(cm_final)
+cat(sprintf("AUC: %.4f\n", auc_final$auc))
+
+roc_df_ada <- data.frame(
+  TPR = rev(auc_final$sensitivities),
+  FPR = rev(1 - auc_final$specificities)
+)
+cm_ada <- cm_final
+
+### code to plot roc for adaboost best model
+# ggplot(roc_df_ada, aes(x = FPR, y = TPR)) +
+#   geom_line(color = "#2c7bb6", linewidth = 1.2) +
+#   geom_abline(linetype = "dashed", color = "gray") +
+#   theme_minimal(base_size = 13) +
+#   labs(
+#     title = sprintf("ROC Curve – Final AdaBoost Model (AUC = %.3f)", auc_final$auc),
+#     x = "False Positive Rate",
+#     y = "True Positive Rate"
+#   ) +
+#   theme(
+#     plot.title = element_text(size = 14, face = "bold", hjust = 0.5)
+#   )
+
+```
+
+**Adaboost Metrics and results** : We are evaluating the model using a combination of metrics like accuracy, auc-roc, f1 score, precision, recall and specificity. We also plot the ROC curve for each outer fold, which helps us understand if the model is stable. The final model obtained is stable and uses these hyperparameters: Iterations - 100, Max Depth - 3, Learning rate - 0.2. We obtain an accuracy of 75.6% and a specificity of 0.4879. We also notice that the training error drops as the number of iterations are increased as a hyperparameter.
+
+These results tell us that the model is good at generally predicting the housing stress of a given set of parameters, however the model does not perform as well in predicting the positive class "Stressed". The main reason for the drop in specificity could be due to the dataset being skewed towards the "No-Stress" class. There is also no evidence of overfitting in the model as it performs similarly when evaluating with both train and test datasets.
+
+### Random Forest
+
+A **Random Forest classifier** was used to predict housing stress based on socioeconomic and housing characteristics.\
+It was chosen for its robustness with **high-dimensional, categorical data** and ability to capture **non-linear relationships**.
+
+Missing values were handled using a custom **MICE-based imputation function** (`impute_train_test`) ensuring realistic replacements under **Missing-at-Random** conditions.\
+Model performance was evaluated using **5×5 nested cross-validation**, where inner folds tuned `mtry = {3, 5, 7, 9}` and `ntree = {200, 500, 800}`.
+
+```{r, fig.width=14, fig.height=6, out.width='100%'}
+library(caret)
+library(randomForest)
+library(pROC)
+library(doParallel)
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+
+set.seed(5003)
+
+housing_rf <- housing %>%
+  select(-QC13) %>%
+  filter(housing_stress %in% c("Stress", "No_stress")) %>%
+  droplevels() %>%
+  drop_na(QC3, QC4)
+
+if ("Q23A" %in% names(housing_rf)) {
+  rf_mode_val <- names(sort(table(housing_rf$Q23A), decreasing = TRUE))[1]
+  housing_rf$Q23A[is.na(housing_rf$Q23A)] <- rf_mode_val
+  housing_rf$Q23A <- droplevels(factor(housing_rf$Q23A))
+}
+
+cat("Dataset ready with", nrow(housing_rf), "rows and", ncol(housing_rf), "columns\n")
+
+# ---- Train-test split ----
+set.seed(5003)
+rf_train_index <- createDataPartition(housing_rf$housing_stress, p = 0.8, list = FALSE)
+rf_train_data <- housing_rf[rf_train_index, ]
+rf_test_data  <- housing_rf[-rf_train_index, ]
+
+# ----  nested CV on train set ----
+rf_cores <- parallel::detectCores() - 1
+rf_cl <- makeCluster(rf_cores)
+registerDoParallel(rf_cl)
+cat("⚙ Quick test mode using", rf_cores, "cores\n")
+
+rf_outer_folds <- createFolds(rf_train_data$housing_stress, k = 5, list = TRUE)
+rf_outer_results <- data.frame(Fold = integer(), Accuracy = double(), Kappa = double(), AUC = double(),
+                               Best_mtry = integer(), Best_ntree = integer())
+rf_roc_list <- list()
+
+for (rf_i in seq_along(rf_outer_folds)) {
+  cat("\n=========== OUTER FOLD", rf_i, "===========\n")
+  cat("Start time:", format(Sys.time(), "%H:%M:%S"), "\n")
+
+  rf_test_idx  <- rf_outer_folds[[rf_i]]
+  rf_inner_train <- rf_train_data[-rf_test_idx, ]
+  rf_inner_valid <- rf_train_data[rf_test_idx, ]
+
+  rf_train_x_cv <- rf_inner_train %>% select(-housing_stress)
+  rf_test_x_cv  <- rf_inner_valid %>% select(-housing_stress)
+
+  rf_imputed_cv <- impute_train_test(rf_train_x_cv, rf_test_x_cv, m = 1, maxit = 4)
+  rf_train_imputed_cv <- rf_imputed_cv$train
+  rf_test_imputed_cv  <- rf_imputed_cv$test
+
+  rf_train_imputed_cv$housing_stress <- rf_inner_train$housing_stress
+  rf_test_imputed_cv$housing_stress  <- rf_inner_valid$housing_stress
+
+  rf_inner_ctrl <- trainControl(method = "cv", number = 5, allowParallel = TRUE)
+  rf_mtry_vals <- c(3, 5, 7, 9)
+  rf_ntree_vals <- c(200, 500, 800)
+
+  rf_tune_results <- data.frame()
+  for (rf_nt in rf_ntree_vals) {
+    rf_tune_fit <- train(
+      housing_stress ~ .,
+      data = rf_train_imputed_cv,
+      method = "rf",
+      trControl = rf_inner_ctrl,
+      tuneGrid = data.frame(mtry = rf_mtry_vals),
+      metric = "Accuracy",
+      ntree = rf_nt
+    )
+    rf_best_row <- rf_tune_fit$results[which.max(rf_tune_fit$results$Accuracy), ]
+    rf_best_row$ntree <- rf_nt
+    rf_tune_results <- bind_rows(rf_tune_results, rf_best_row)
+  }
+
+  rf_best_combo <- rf_tune_results[which.max(rf_tune_results$Accuracy), ]
+  rf_best_mtry_cv <- rf_best_combo$mtry
+  rf_best_ntree_cv <- rf_best_combo$ntree
+  cat("Best params → mtry:", rf_best_mtry_cv, "| ntree:", rf_best_ntree_cv, "\n")
+
+  rf_final_cv <- randomForest(
+    housing_stress ~ .,
+    data = rf_train_imputed_cv,
+    mtry = rf_best_mtry_cv,
+    ntree = rf_best_ntree_cv
+  )
+
+  rf_preds_cv <- predict(rf_final_cv, newdata = rf_test_imputed_cv)
+  rf_acc_cv   <- mean(rf_preds_cv == rf_test_imputed_cv$housing_stress)
+  rf_kappa_cv <- confusionMatrix(rf_preds_cv, rf_test_imputed_cv$housing_stress)$overall["Kappa"]
+
+  rf_prob_cv <- predict(rf_final_cv, newdata = rf_test_imputed_cv, type = "prob")[, "Stress"]
+  rf_roc_cv <- roc(rf_test_imputed_cv$housing_stress, rf_prob_cv, levels = c("No_stress", "Stress"), direction = "<")
+  rf_auc_cv <- auc(rf_roc_cv)
+
+  rf_roc_list[[rf_i]] <- rf_roc_cv
+  cat("Fold", rf_i, "→ Accuracy:", round(rf_acc_cv, 3), "| AUC:", round(rf_auc_cv, 3), "\n")
+
+  rf_outer_results <- rbind(rf_outer_results,
+    data.frame(Fold = rf_i, Accuracy = rf_acc_cv, Kappa = rf_kappa_cv, AUC = rf_auc_cv,
+               Best_mtry = rf_best_mtry_cv, Best_ntree = rf_best_ntree_cv))
+}
+
+stopCluster(rf_cl)
+cat("\n-----------\n Nested CV Summary\n")
+print(rf_outer_results)
+cat("\nAverage Accuracy:", round(mean(rf_outer_results$Accuracy), 3))
+cat("\nAverage AUC:", round(mean(rf_outer_results$AUC), 3), "\n")
+
+# ---- Train final model on all training data using best params ----
+rf_best_mtry_final <- rf_outer_results$Best_mtry[which.max(rf_outer_results$Accuracy)]
+rf_best_ntree_final <- rf_outer_results$Best_ntree[which.max(rf_outer_results$Accuracy)]
+cat("\nTraining final model with mtry =", rf_best_mtry_final, "and ntree =", rf_best_ntree_final, "\n")
+
+rf_train_x_final <- rf_train_data %>% select(-housing_stress)
+rf_test_x_final  <- rf_test_data %>% select(-housing_stress)
+
+rf_imputed_final <- impute_train_test(rf_train_x_final, rf_test_x_final, m = 1, maxit = 4)
+rf_train_imputed_final <- rf_imputed_final$train
+rf_test_imputed_final  <- rf_imputed_final$test
+
+rf_train_imputed_final$housing_stress <- rf_train_data$housing_stress
+rf_test_imputed_final$housing_stress  <- rf_test_data$housing_stress
+
+rf_final_model <- randomForest(
+  housing_stress ~ .,
+  data = rf_train_imputed_final,
+  mtry = rf_best_mtry_final,
+  ntree = rf_best_ntree_final,
+  importance = TRUE
+)
+
+rf_preds_final <- predict(rf_final_model, newdata = rf_test_imputed_final)
+rf_acc_final   <- mean(rf_preds_final == rf_test_imputed_final$housing_stress)
+rf_kappa_final <- confusionMatrix(rf_preds_final, rf_test_imputed_final$housing_stress)$overall["Kappa"]
+
+rf_prob_final <- predict(rf_final_model, newdata = rf_test_imputed_final, type = "prob")[, "Stress"]
+rf_roc_final <- roc(rf_test_imputed_final$housing_stress, rf_prob_final, levels = c("No_stress", "Stress"), direction = "<")
+rf_auc_final <- auc(rf_roc_final)
+
+cat("\nFinal Test Results → Accuracy:", round(rf_acc_final, 3),
+    "| Kappa:", round(rf_kappa_final, 3),
+    "| AUC:", round(rf_auc_final, 3), "\n")
+
+rf_rocs <- rf_roc_list
+rf_rocs[[length(rf_rocs) + 1]] <- rf_roc_final
+names(rf_rocs) <- c(paste0("Fold ", seq_along(rf_roc_list)), "Final Test")
+
+rf_plot_roc <- ggroc(rf_rocs, legacy.axes = TRUE) +
+  geom_abline(linetype = "dashed", color = "gray50") +
+  coord_equal() +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "ROC — Random Forest ",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "True Positive Rate (Sensitivity)",
+    color = "Curve"
+  ) +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+imp_df <- as.data.frame(rf_final_model$importance)
+imp_df$Variable <- rownames(imp_df)
+
+top_imp <- imp_df |>
+  arrange(desc(MeanDecreaseGini)) |>
+  slice_head(n = 15)
+
+rf_plot_imp <- ggplot(top_imp,
+                      aes(x = reorder(Variable, MeanDecreaseGini),
+                          y = MeanDecreaseGini)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Top 15 Important Variables",
+    x = "Variable", y = "Importance"
+  ) +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+options(repr.plot.width = 14, repr.plot.height = 6)
+
+rf_plot_roc | rf_plot_imp
+
+rf_cm_final <- confusionMatrix(rf_preds_final, rf_test_imputed_final$housing_stress)
+
+print(rf_cm_final)
+```
+
+The final model was retrained using the best hyperparameters (`mtry = 5`, `ntree = 500`) on the entire training set and evaluated on the held-out test set. The **ROC curves** across folds and the final test indicate stable model performance (**AUC ≈ 0.77**).\
+The **confusion matrix** reported **accuracy = 0.76**, **sensitivity = 0.45**, and **specificity = 0.92**, showing that while the model reliably identifies non-stress cases, it is more conservative in detecting stressed households—typical of imbalanced socioeconomic data.\
+The **variable importance plot** highlighted that **household type, income source, and housing affordability indicators** were the most influential predictors, suggesting that housing stress is **multifactorial**, driven by both **economic capacity** and **household composition**.\
+Although sensitivity was affected by class imbalance and the conditional design of the survey, the model remains **robust and interpretable**.\
+It provides valuable insights for **policy design and targeted housing interventions**, helping to identify the groups most vulnerable to housing stress in Australia’s 2022 housing landscape.
+
+### Support Vector Machine (SVM)
+
+SVM (Support Vector Machines) is a supervised learning method. It finds a hyperplane that separates classes and it uses kernels to handle non-linear patterns.
+
+**Model strengths and limitations**
+
+A strength of SVMs in a high-dimensional space is their ability to handle many features effectively, especially when using linear kernels, or when the features are sparse - which is true for our dataset post encoding. However, SVMs require that the majority of categorical variables be converted to a numeric representation, such as dummy variables, which directly increases the dimensionality of the feature space and necessitates careful preprocessing. Furthermore, given a large volume of observations (over 16,087 instances), the typical training algorithms for kernelized SVMs scale poorly, making the training process incredibly slow and computationally restrictive. These characteristics thus ask for a detailed preprocessing process.
+
+**Lumping rare categories**
+
+Rare categories that appear in only a few observations - less than 5% of the cases - create dimensions that capture individual quirks rather than meaningful patterns. They have high variance but low signal - therefore mostly considered noise. To avoid model complexity and instability caused by these noise, we shall combine rare categories into an "Other" group before data splitting. After lumping, QC13 (post code) column has only 1 level, this column will be removed as it doesn't have discriminatory power.
+
+```{r}
+# reassigning the num_vars and cat_vars vectors after previous updates 
+num_vars <- c("Q8", "QC9", "QC10")
+cat_vars <- setdiff(names(housing), c(num_vars, "housing_stress"))
+
+# --- Lumping rare categories 
+
+# create a lumping function that only applies lumping if the variable has more than 3 levels and a rare level appears in less than 5% of the observations
+lump_rare  <- function(x, threshold = 0.05, min_levels = 3) {
+  result <- list()
+  
+  # skip low-cardinality factors
+  if (nlevels(x) <= min_levels) {
+    result$lumped <- x
+    result$skipped <- TRUE
+    result$rare_levels <- character(0)
+    return(result)
+  }
+  
+  # compute frequencies
+  freqs <- prop.table(table(x))
+  rare_levels <- names(freqs[freqs < threshold])
+  
+  # skip if the feature has only 1 rare level (meaningless lumping)
+  if (length(rare_levels) <= 1) {
+    result$lumped <- x
+    result$skipped <- TRUE
+    result$rare_levels <- rare_levels
+    return(result)
+  }
+  
+  # lump rare levels
+  x <- as.character(x)
+  x[x %in% rare_levels] <- "Other"
+  
+  result$lumped <- factor(x)
+  result$skipped <- FALSE
+  result$rare_levels <- rare_levels
+  
+  return(result)
+}
+
+# apply this to all factor columns in the dataset
+lump_results <- lapply(housing[cat_vars], function(col) lump_rare(col, threshold = 0.05, min_levels = 3))
+
+# extract lumped data
+cat_lumped <- as.data.frame(lapply(lump_results, function(res) res$lumped))
+col_names <- names(lump_results)
+skipped <- sapply(lump_results, function(res) res$skipped)
+rare_levels <- lapply(lump_results, function(res) res$rare_levels)
+
+# summary 
+lump_summary <- data.frame(
+  skipped = skipped,
+  lumped_levels = sapply(rare_levels, function(x) paste(x, collapse = ", ")),
+  stringsAsFactors = FALSE
+) |>
+  filter(!skipped) |>   # keep only non-skipped
+  mutate(
+    lumped_levels = ifelse(
+      nchar(lumped_levels) > 40, 
+      paste0(substr(lumped_levels, 1, 40), "..."),
+      lumped_levels
+    )
+  )
+lump_summary
+
+# keep only columns with >= 2 levels
+cat_lumped <- cat_lumped[, sapply(cat_lumped, function(x) nlevels(x) > 1)]
+
+# reassigning the num_vars and cat_vars vectors after previous updates 
+num_vars <- c("Q8", "QC9", "QC10")
+cat_vars <- names(cat_lumped)
+
+# then combine lumped categorical data, numeric features, and target into 1 df for training 
+housing_prepared <- cbind(
+  cat_lumped,
+  housing[num_vars],  
+  housing["housing_stress"]  
+)
+```
+
+**5-fold nested CV: data preprocessing, model training,hyperparameter tuning and evaluation**
+
+**Linear kernel** will be used to contain runtime for a dataset with over 15k rows. The package chosen for linear SVM implementation is `caret`'s `svmLinear3` method (`Liblinear` underneath) which offers the option of **L1 regularization** that suits our need for feature selection in a high-dimensional space. L1 or Lasso regularization ensures efficient training and prevents overfitting on 133 preditor variables. This method allows tuning over 2 hyperparameters: cost (C) and Loss type (L1 or L2) - which we will set up a hyperparameter grid for. Additionally, Sensitivity is specified as the metric to optimize during tuning because our focus is to correctly identify the "Stress" class.
+
+Though the 5-fold nested cross validation approach remains unchanged, SVM is implemented with a different set of preprocessing steps as follow:
+
+-   Imputation: MICE imputation with the `impute_train_test` function set up previously - done first
+
+-   Scaling numerical features: Because SVM relies on distance calculation, it is sensitive to ranges of numerical data. Since the ditribution check earlier revealed skewed distribution, we will use z-score standardization.
+
+-   Onehot encoding: Because `caret`'s SVM method can only process numerical input, all categorical features will be encoded into dummy binary variables which also avoids artificial ordinal relationships.
+
+-   Dimensionality reduction: Onehot encoding results in sparse high-dimensional input, requiring careful dimensionality reduction. Given the fact that majority of features are categorical, we are to choose between 2 methods: Correspondence Analysis (CA) and Multiple Correspondence Analysis (MCA). Despite being the simpler to implemented, MCA only takes factor attributes which introduces some data leakage if done before splitting and hard-to-resolve factor balancing if done post spliting. Therefore, CA is the only feasible option for our dataset. We seek to retain at least 80% variance to preserve variablity while also accounting for overfitting and computation overhead.
+
+-   SMOTE upsampling: Target distribution summary in Data preparation reveals a clear class imbalance (2:1) and this becomes particularly important when we are more interested in the minority class "Stress". To tackle this issue, SMOTE function from the `themis` package is used to randomly upsample the "Stress" class in both train and test sets right before training.
+
+```{r}
+set.seed(5003)
+
+# outer loop: 5-fold CV for model evaluation
+
+## partition data with `caret`'s `createFolds` function which has built-in stratification 
+outer_folds <- createFolds(housing_prepared$housing_stress, k = 5, returnTrain = TRUE)
+
+## create a df to store evaluation results across outer folds 
+outercv_results <- data.frame(
+  fold = integer(),
+  best_C = numeric(),
+  best_Loss = character(),
+  train_sensitivity = numeric(),
+  train_accuracy = numeric(),
+  test_sensitivity = numeric(),
+  test_accuracy = numeric(),
+  test_precision = numeric(),
+  test_F1 = numeric(),
+  stringsAsFactors = FALSE
+)
+
+# create a container for aggregate predictions 
+all_preds <- data.frame(
+  fold = integer(),
+  truth = factor(levels = levels(housing_prepared$housing_stress)),
+  pred  = factor(levels = levels(housing_prepared$housing_stress))
+)
+
+# create  lists to store CAs across folds
+res_ca_per_fold <- list()
+train_ready_per_fold <- list()
+test_ready_per_fold  <- list()
+
+# hyperparameter grid for svmLinear3
+tune_grid <- expand.grid(
+  cost = c(0.01, 0.1, 1, 10),
+  Loss = c("L1", "L2")
+)
+
+for (i in seq_along(outer_folds)) {
+  
+  cat("\nOuter fold - ", i, "\n")
+  
+  ## split outer training and test sets, predictors and target sets 
+  outer_train_index <- outer_folds[[i]]
+  X_outer_train <- housing_prepared[outer_train_index, ] %>% select(-housing_stress)
+  y_outer_train <- housing_prepared[outer_train_index, "housing_stress"]
+  X_outer_test  <- housing_prepared[-outer_train_index, ] %>% select(-housing_stress)
+  y_outer_test  <- housing_prepared[-outer_train_index, "housing_stress"]
+  
+  
+  # --- STEP 1: imputation
+  
+  ## run MICE imputation through impute_train_set function 
+  imputed_data <- impute_train_test(
+    train_x = X_outer_train,
+    test_x = X_outer_test,
+    m = 1,
+    maxit = 3,
+    seed = 5003
+  )
+  
+  ## reassign the imputed train and test sets to the X_outer_train and X_outer_test variables
+  X_outer_train <- imputed_data$train
+  X_outer_test  <- imputed_data$test
+  
+  # --- STEP 2: scaling numerical features 
+  
+  ## check which numerical variables have variance to scale (not all constant and not all NAs) - ensure the scaling function works 
+  num_vars_to_scale <- num_vars[sapply(X_outer_train[num_vars], function(x) var(x, na.rm = TRUE) > 0)]
+  
+  ## scale only variables with variance in both train and test set using caret's preProcess function: learn the scaling parameters (mean and sd) on the train set and store in scaling_param; apply scaling parameters to scale both train and test set
+  if(length(num_vars_to_scale) > 0){
+    scaling_param <- preProcess(X_outer_train[num_vars_to_scale], method = c("center","scale"))
+    X_outer_train[num_vars_to_scale] <- predict(scaling_param, X_outer_train[num_vars_to_scale])
+    X_outer_test[num_vars_to_scale]  <- predict(scaling_param, X_outer_test[num_vars_to_scale])
+  }
+  
+  # --- STEP 3: one-hot encode categorical features 
+  
+  ## create a model object to convert categorical variables into numerical dummy variables stored in cat_vars (already excluding the target variable housing_stress)
+  dummies <- dummyVars(~ ., data = X_outer_train[cat_vars], fullRank = TRUE)
+  
+  ## apply the dummy encoding and convert the result from matrix (output of predict() function) to dataframe 
+  X_outer_train_cat <- as.data.frame(predict(dummies, newdata = X_outer_train[cat_vars]))
+  X_outer_test_cat  <- as.data.frame(predict(dummies, newdata = X_outer_test[cat_vars]))
+  
+  
+  # --- STEP 4: dimensionality reduction using correspondence analysis 
+  
+  ## run MCA on the categorical dataframe (factors)
+  res.ca <- CA(X_outer_train_cat, ncp = min(10, ncol(X_outer_train_cat)), graph = FALSE)
+  
+  ## extract eigenvalues (variances) explained by each dimension
+  eig.val <- get_eigenvalue(res.ca)
+  
+  ## determine number of dimensions needed for at least 80% total variance
+  n_dims_80 <- min(which(eig.val[, "cumulative.variance.percent"] >= 80))
+  cat("Number of dimensions to retain for 80% variance:", n_dims_80, "\n")
+  
+  # rerun MCA with this number of components to retain at least 80% variance
+  res.ca_80 <- CA(X_outer_train_cat, ncp = n_dims_80, graph = FALSE)
+  
+  # get CA coordinates (principal components) of train set, and project test data into CA space 
+  X_outer_train_ca <- as.data.frame(res.ca_80$row$coord)
+  X_outer_test_ca  <- as.data.frame(predict.CA(res.ca_80, newdata = X_outer_test_cat, na.rm=TRUE)$coord)
+  
+  # rename newly created columns by decreasing variance order
+  colnames(X_outer_train_ca) <- paste0("CA_Dim", seq_len(ncol(X_outer_train_ca)))
+  colnames(X_outer_test_ca)  <- paste0("CA_Dim", seq_len(ncol(X_outer_test_ca)))
+  
+  
+  # --- STEP 5: drop zero-variance columns
+  
+  ## combine numerical and CA dimensions into train-set predictor sets 
+  X_outer_train_comb <- cbind(X_outer_train[num_vars], X_outer_train_ca)
+  X_outer_test_comb  <- cbind(X_outer_test[num_vars], X_outer_test_ca)
+  
+  ## check if any columns in the combined X_outer_train set is zero-variance (all values are the same or all values are NAs), if found, remove them 
+  zero_var <- sapply(X_outer_train_comb, function(x) is.numeric(x) && (var(x, na.rm = TRUE)==0 | is.na(var(x, na.rm = TRUE))))
+  if(any(zero_var)){
+    X_outer_train_comb <- X_outer_train_comb[, !zero_var]
+    X_outer_test_comb  <- X_outer_test_comb[, !zero_var]
+  }
+  
+  # --- STEP 6: SMOTE upsampling
+  
+  ## combine the preprocessed features and the outcome variable into new train-set dataframes, then apply SMOTE from themis package on training data 
+  train_ready <- smote(data.frame(X_outer_train_comb, housing_stress=y_outer_train), "housing_stress", over_ratio=1)
+  test_ready  <- data.frame(X_outer_test_comb, housing_stress=y_outer_test)
+  
+  
+  # --- STEP 7: inner CV for hyperparameter tuning 
+  
+  ## cross-validation setup
+  ctrl_inner <- trainControl(
+    method = "cv",
+    number = 5,
+    classProbs = TRUE,   
+    summaryFunction = twoClassSummary,
+    savePredictions = "final",
+    verboseIter = FALSE,
+    allowParallel = FALSE
+  )
+  
+  ## train & tune hyperparameters using tune_grid
+  svm_nested <- train(
+    housing_stress ~ .,
+    data = train_ready,
+    method = "svmLinear3",
+    metric = "Sens", # set Sensitivity to be the metric to optimize for as we focus on correctly identify the "Stress" group  
+    tuneGrid = tune_grid,
+    trControl = ctrl_inner,
+    preProcess = NULL
+  )
+  
+  ## extract CAs, train_ready, test_ready for each fold to later visualize
+  res_ca_per_fold[[i]] <- res.ca_80    
+  train_ready_per_fold[[i]] <- train_ready
+  test_ready_per_fold[[i]]  <- test_ready
+  
+  
+  # --- STEP 8: evaluate on outer test fold  
+  preds_test <- predict(svm_nested, newdata = test_ready)
+  preds_train <- predict(svm_nested, newdata = train_ready)
+  
+  cm_test <- confusionMatrix(preds_test, test_ready$housing_stress)
+  cm_train <- confusionMatrix(preds_train, train_ready$housing_stress)
+  
+  # calculate F1
+  precision <- cm_test$byClass["Pos Pred Value"]
+  recall <- cm_test$byClass["Sensitivity"]
+  F1 <- ifelse((precision + recall) == 0, NA, 2 * (precision * recall) / (precision + recall))
+  
+  outercv_results <- rbind(outercv_results, data.frame(
+    fold = i,
+    best_C = svm_nested$bestTune$cost,
+    best_Loss = svm_nested$bestTune$Loss,
+    train_sensitivity = cm_train$byClass["Sensitivity"],
+    train_accuracy = cm_train$overall["Accuracy"],
+    test_sensitivity = cm_test$byClass["Sensitivity"],
+    test_accuracy = cm_test$overall["Accuracy"],
+    test_precision = precision,
+    test_F1 = F1
+  ))
+  
+  # collect predictions for aggregate CM
+  all_preds <- rbind(all_preds,
+                     data.frame(fold = i,
+                                truth = test_ready$housing_stress,
+                                pred  = preds_test))
+  
+  cat("\nFold", i, "- Best C:", svm_nested$bestTune$cost,
+      "Loss:", svm_nested$bestTune$Loss,
+      "Train accuracy:", round(cm_train$overall["Accuracy"], 3),
+      "Test accuracy:", round(cm_test$overall["Accuracy"], 3),
+      "Test sensitivity:", round(cm_test$byClass["Sensitivity"], 3),
+      "Test F1:", round(F1, 3), "\n")
+}
+
+```
+
+The training shows "L1" is the best cost function regularization method accross folds - which aligns with our assumption that feature selection improves model's generalization, and c=1 is ideal for the dataset of this size.
+
+**Model evaluation summary**
+
+```{r}
+# summary
+cat("\n5-fold nested CV summary: \n")
+print(outercv_results)
+cat("\nAverage Test Sensitivity:", round(mean(outercv_results$test_sensitivity), 4), "\n")
+cat("Average Test Accuracy:", round(mean(outercv_results$test_accuracy), 4), "\n")
+cat("Average Test F1:", round(mean(outercv_results$test_F1, na.rm = TRUE), 4), "\n")
+cat("Average Test Precision:", round(mean(outercv_results$test_precision, na.rm = TRUE), 4), "\n")
+```
+
+Our SVM model achieves moderate overall accuracy of c. 70%, yet it excels in identifying the "Stress" group due to the priority given to this group during model setup. Nevertheless, due to various preprocessing steps - including onehot-encoding and CA-driven dimensionality reduction, it is not a straightforward task to extract feature importance and connects them back to semantic factors. Considering our research questions, SVM can help correctly predict households experiencing housing stress just based off socioeconomic and living condition data in c. 70% of cases, however, it has a clear disadvantage of low interpretability - which is often critical for research and policy planning purposes.
+
+**Results visualization**
+
+Confusion matrix:
+
+```{r}
+# aggregate confusion matrix 
+agg_cm <- confusionMatrix(all_preds$pred, all_preds$truth)
+cat("\nAggregate confusion matrix across 5 folds \n")
+print(agg_cm)
+
+# convert aggregate confusion matrix to df for ggplot and plot and heatmap 
+cm_df <- as.data.frame(agg_cm$table)   
+colnames(cm_df) <- c("Prediction", "Reference", "Freq")
+
+ggplot(cm_df, aes(x = Reference, y = Prediction, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Freq), size = 5) +
+  scale_fill_gradient(low = "white", high = "steelblue") +
+  theme_minimal() +
+  labs(title = "Aggregate Confusion Matrix Across 5-Fold CV",
+       x = "Actual Class",
+       y = "Predicted Class") +
+  theme(plot.title = element_text(hjust = 0.5, size = 16))
+```
+
+```{r}
+library(reshape2)
+
+# reshape for plotting
+df_long <- melt(outercv_results[, c("fold", "train_accuracy", "test_accuracy")], id.vars = "fold")
+
+ggplot(df_long, aes(x = fold, y = value, color = variable, group = variable)) +
+  geom_point(size = 3) +
+  geom_line(size = 1) +
+  labs(title = "Train vs Test Accuracy Across Folds",
+       x = "Fold", y = "Accuracy", color = "Dataset") +
+  scale_y_continuous(limits = c(0,1)) +
+  theme_minimal()
+
+```
+
+**Decision boundary**
+
+```{r}
+
+# Loop over all folds
+for (i in seq_along(train_ready_per_fold)) {
+  
+  # Extract fold-specific training data
+  train_fold <- train_ready_per_fold[[i]]
+  
+  # Pick the first 2 CA dimensions
+  plot_vars <- c("CA_Dim1", "CA_Dim2")
+  train_plot <- train_fold[, c(plot_vars, "housing_stress")]
+  
+  # Fit SVM on these 2 dims only
+  svm_2d <- svm(housing_stress ~ ., data = train_plot, 
+                type = "C-classification", kernel = "linear",
+                cost = svm_nested$bestTune$cost)  # use best C from nested CV
+  
+  # Create a grid for plotting decision boundary
+  x_range <- seq(min(train_plot$CA_Dim1), max(train_plot$CA_Dim1), length=100)
+  y_range <- seq(min(train_plot$CA_Dim2), max(train_plot$CA_Dim2), length=100)
+  grid <- expand.grid(CA_Dim1 = x_range, CA_Dim2 = y_range)
+  grid$pred <- predict(svm_2d, newdata = grid)
+  
+  # Plot decision boundary
+  p <- ggplot(train_plot, aes(x=CA_Dim1, y=CA_Dim2)) +
+    geom_tile(data=grid, aes(fill=pred), alpha=0.2) +
+    geom_point(aes(color=housing_stress), size=2) +
+    scale_color_manual(values=c("red3","royalblue")) +
+    scale_fill_manual(values=c("pink","lightblue")) +
+    ggtitle(paste("SVM Decision Boundary - Fold", i))
+  
+  print(p)
+}
+
+```
+
+Plotting the decision boundary against the top 2 CA dimensions doesn't show a clearcut separation between the 2 classes - this is due to their limited explanatory power regarding data variance (the highest is less than 15%). It calls for a large group of CA dimensions which allow a linear boundary to be drawn in higher dimensions - which we already did through the 80% variance cutoff.
+
+------------------------------------------------------------------------
+
+# Model Evaluation  
+
+# Appendix
+
+Australian Institute of Health and Welfare. (2025, July 15). *Housing affordability*. Australian Institute of Health and Welfare. <https://www.aihw.gov.au/reports/australias-welfare/housing-affordability>
+
+Botha. (2024). Housing affordability stress and mental health: The role of financial wellbeing. *Australian Economic Papers*. <https://doi.org/10.1111/1467-8454.12340>
+
+Crowe, A., & Rowley, S. (2024). Measuring housing affordability: Scoping the real cost of housing. *AHURI Final Report*, *FR 427*. <https://doi.org/10.18408/ahuri8128801>
+
+*State of the Housing System*. (2025).
+
+*State of the Housing System 2024*. (n.d.).
