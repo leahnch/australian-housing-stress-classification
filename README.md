@@ -6,7 +6,7 @@ Predicting household housing stress from socioeconomic and housing-condition sur
 
 ## Problem
 
-Australia has some of the least affordable housing among advanced economies. The standard measure of housing affordability — the 30%-of-income threshold ("housing stress") — depends on income and rent data that is sensitive and often incomplete.
+Australia has some of the least affordable housing among advanced economies. The standard measure of housing affordability - the 30%-of-income threshold ("housing stress") - depends on income and rent data that is sensitive and often incomplete.
 
 This project asks: **can households be reliably classified as experiencing housing stress using socioeconomic characteristics and housing conditions alone, without relying on income-cost ratios?** A reliable proxy model would let government services target housing and mental-health support faster than income-based measures allow, using data that's already collected through routine housing surveys.
 
